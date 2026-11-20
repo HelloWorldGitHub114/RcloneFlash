@@ -29,8 +29,11 @@
 
       <div class="topbar-actions">
         <button id="btn-theme" class="btn btn-ghost btn-sm" type="button" title="切换外观主题">主题：跟随系统</button>
-        <button id="btn-open-restore" class="btn btn-secondary btn-sm" type="button">云端还原</button>
-        <button id="btn-open-settings" class="btn btn-secondary btn-sm" type="button">设置</button>
+        <div id="topbar-nav" class="nav-group" role="tablist" aria-label="页面导航">
+          <button id="btn-nav-dashboard" class="btn btn-nav btn-sm active" type="button">总览</button>
+          <button id="btn-open-restore" class="btn btn-nav btn-sm" type="button">云端还原</button>
+          <button id="btn-open-settings" class="btn btn-nav btn-sm" type="button">设置</button>
+        </div>
         <button id="btn-sync-primary" class="btn btn-primary btn-sm" type="button">立即同步</button>
       </div>
     </header>
@@ -42,7 +45,7 @@
     </div>
 
     <!-- Main Dashboard -->
-    <main class="main-content">
+    <main id="view-dashboard" class="main-content">
       <!-- Overview Card -->
       <section class="card overview-card">
         <div class="overview-top">
@@ -118,23 +121,23 @@
         <div id="history-container" class="history-list"></div>
       </section>
     </main>
-  </div>
 
-  <!-- Settings Modal -->
-  <div id="modal-settings" class="modal-backdrop hidden" role="dialog" aria-modal="true">
-    <div class="modal modal-lg">
-      <div class="modal-header">
-        <div>
-          <h3>设置</h3>
-          <div class="modal-sub-row">
-            <span id="settings-data-dir" class="muted text-xs"></span>
-            <span id="autosave-pill" class="autosave-pill">自动保存就绪</span>
+    <!-- Settings View -->
+    <section id="view-settings" class="page-panel card hidden" aria-label="应用设置">
+      <div class="page-head">
+        <div class="page-head-left">
+          <button id="btn-settings-back" class="btn btn-secondary btn-sm" type="button">← 返回总览</button>
+          <div>
+            <h3>设置</h3>
+            <div class="page-sub-row">
+              <span id="settings-data-dir" class="muted text-xs"></span>
+              <span id="autosave-pill" class="autosave-pill">自动保存就绪</span>
+            </div>
           </div>
         </div>
-        <button class="btn-icon modal-close" data-close="modal-settings" type="button" aria-label="关闭">×</button>
       </div>
 
-      <div class="modal-body">
+      <div class="page-body">
         <div id="settings-error-box" class="alert alert-danger hidden"></div>
 
         <!-- 1. Folder & Startup -->
@@ -286,18 +289,21 @@
           </div>
         </div>
       </div>
-    </div>
-  </div>
+    </section>
 
-  <!-- Target Editor Modal -->
-  <div id="modal-target" class="modal-backdrop hidden" role="dialog" aria-modal="true">
-    <div class="modal modal-lg">
-      <div class="modal-header">
-        <h3 id="target-modal-title">添加存储目标</h3>
-        <button class="btn-icon modal-close" data-close="modal-target" type="button" aria-label="关闭">×</button>
+    <!-- Target Editor View -->
+    <section id="view-target" class="page-panel card hidden" aria-label="存储目标配置">
+      <div class="page-head">
+        <div class="page-head-left">
+          <button id="btn-target-back" class="btn btn-secondary btn-sm" type="button">← 返回</button>
+          <div>
+            <h3 id="target-modal-title">添加存储目标</h3>
+            <div class="muted text-xs">填写配置并可选「测试连接」，完成后点击下方「保存目标」</div>
+          </div>
+        </div>
       </div>
 
-      <div class="modal-body">
+      <div class="page-body">
         <div id="target-form-error" class="alert alert-danger hidden"></div>
 
         <div class="grid-2">
@@ -363,28 +369,28 @@
         <div id="tgt-test-result" class="alert hidden"></div>
       </div>
 
-      <div class="modal-footer">
+      <div class="page-footer">
         <button id="btn-tgt-test" class="btn btn-secondary btn-sm" type="button">测试连接</button>
         <div class="footer-right">
-          <button class="btn btn-ghost btn-sm modal-close" data-close="modal-target" type="button">取消</button>
+          <button id="btn-target-cancel" class="btn btn-ghost btn-sm" type="button">取消</button>
           <button id="btn-tgt-save" class="btn btn-primary btn-sm" type="button">保存目标</button>
         </div>
       </div>
-    </div>
-  </div>
+    </section>
 
-  <!-- Cloud Restore Modal -->
-  <div id="modal-restore" class="modal-backdrop hidden" role="dialog" aria-modal="true">
-    <div class="modal modal-lg">
-      <div class="modal-header">
-        <div>
-          <h3>云端快照查看与还原</h3>
-          <p class="muted text-xs">自动解密读取云端目录清单并下载到指定本地文件夹</p>
+    <!-- Cloud Restore View -->
+    <section id="view-restore" class="page-panel card hidden" aria-label="云端快照查看与还原">
+      <div class="page-head">
+        <div class="page-head-left">
+          <button id="btn-restore-back" class="btn btn-secondary btn-sm" type="button">← 返回总览</button>
+          <div>
+            <h3>云端快照查看与还原</h3>
+            <p class="muted text-xs" style="margin: 2px 0 0">自动解密读取云端目录清单并下载到指定本地文件夹</p>
+          </div>
         </div>
-        <button class="btn-icon modal-close" data-close="modal-restore" type="button" aria-label="关闭">×</button>
       </div>
 
-      <div class="modal-body">
+      <div class="page-body">
         <div class="restore-toolbar">
           <select id="restore-target-select"></select>
           <input id="restore-search" type="text" placeholder="搜索文件名或路径..." />
@@ -395,14 +401,14 @@
         <div id="restore-list" class="restore-list"></div>
       </div>
 
-      <div class="modal-footer">
+      <div class="page-footer">
         <span class="muted text-xs">建议还原到一个空目录以防覆盖当前正在编辑的文件</span>
         <div class="footer-right">
-          <button class="btn btn-ghost btn-sm modal-close" data-close="modal-restore" type="button">关闭</button>
+          <button id="btn-restore-cancel" class="btn btn-ghost btn-sm" type="button">返回</button>
           <button id="btn-restore-start" class="btn btn-primary btn-sm" type="button">选择目录并下载还原</button>
         </div>
       </div>
-    </div>
+    </section>
   </div>
 
   <script src="app.js"></script>

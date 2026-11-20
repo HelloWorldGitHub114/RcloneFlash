@@ -83,6 +83,8 @@
     saveSeq: 0,
     configRev: 0,
     initialLowMemory: false,
+    activeView: "dashboard",
+    targetReturnView: "dashboard",
     // Target Editor
     editor: {
       isNew: true,
@@ -417,7 +419,7 @@
     });
 
     box.querySelectorAll(".act-restore").forEach((el) => {
-      el.addEventListener("click", (e) => openRestoreModal(e.currentTarget.dataset.id));
+      el.addEventListener("click", (e) => openRestoreView(e.currentTarget.dataset.id));
     });
 
     box.querySelectorAll(".act-edit").forEach((el) => {
@@ -512,7 +514,7 @@
     renderHistory();
   }
 
-  // Settings Modal
+  // Settings View
   function renderRcloneProbeStatus() {
     const el = $("rclone-probe-status");
     const ri = state.rcloneInfo;
@@ -594,7 +596,7 @@
     });
   }
 
-  function populateSettingsModal() {
+  function populateSettingsView() {
     const cfg = state.config;
     if (!cfg) return;
     $("settings-data-dir").textContent = `配置目录: ${state.dataDir}`;
@@ -625,14 +627,31 @@
     renderSettingsTargetsMiniList();
   }
 
-  function openModal(id) {
-    $(id).classList.remove("hidden");
-  }
-  function closeModal(id) {
-    $(id).classList.add("hidden");
-    if (id === "modal-settings" && state.saveTimer) {
+  function switchView(viewName) {
+    if (state.activeView === "settings" && viewName !== "settings" && state.saveTimer) {
       void flushSave();
     }
+    state.activeView = viewName;
+
+    const views = {
+      dashboard: "view-dashboard",
+      settings: "view-settings",
+      target: "view-target",
+      restore: "view-restore",
+    };
+    Object.entries(views).forEach(([key, elId]) => {
+      $(elId).classList.toggle("hidden", key !== viewName);
+    });
+
+    $("topbar-nav").classList.toggle("hidden", viewName === "target");
+    $("btn-nav-dashboard").classList.toggle("active", viewName === "dashboard");
+    $("btn-open-restore").classList.toggle("active", viewName === "restore");
+    $("btn-open-settings").classList.toggle("active", viewName === "settings");
+
+    if (viewName === "settings") {
+      populateSettingsView();
+    }
+    window.scrollTo(0, 0);
   }
 
   // Auto-save Engine (Unblocked: saves partial settings immediately)
@@ -727,6 +746,9 @@
     state.editor.authSeq++;
     state.editor.testSeq++;
 
+    state.targetReturnView = state.activeView === "settings" ? "settings" : "dashboard";
+    $("btn-target-back").textContent = state.targetReturnView === "settings" ? "← 返回设置" : "← 返回总览";
+
     $("target-modal-title").textContent = existingTarget ? "编辑存储目标" : "添加存储目标";
     $("target-form-error").classList.add("hidden");
     $("tgt-test-result").classList.add("hidden");
@@ -734,11 +756,11 @@
     $("tgt-remote-dir").value = draft.remote_dir ?? "";
     $("tgt-provider-search").value = "";
 
-    openModal("modal-target");
+    switchView("target");
     renderTargetEditorBody();
 
     void ensureProvidersLoaded().then(() => {
-      if (!$("modal-target").classList.contains("hidden")) {
+      if (state.activeView === "target") {
         renderTargetEditorBody();
       }
     });
@@ -1048,7 +1070,7 @@
         : "");
   }
 
-  function openRestoreModal(initialTargetId) {
+  function openRestoreView(initialTargetId) {
     const targets = (state.config && state.config.targets) || [];
     if (targets.length === 0) {
       showToast("请先至少添加一个存储目标");
@@ -1061,8 +1083,18 @@
     sel.value = chosenId;
     $("restore-search").value = "";
     state.restore.query = "";
-    openModal("modal-restore");
+    switchView("restore");
     void loadRestoreFiles(chosenId);
+  }
+
+  function leaveTargetEditor() {
+    if (state.editor.authorizing) {
+      state.editor.authCanceled = true;
+      state.editor.authSeq++;
+      invoke("cancel_authorize").catch(() => {});
+      state.editor.authorizing = false;
+    }
+    switchView(state.targetReturnView || "dashboard");
   }
 
   // Event wiring
@@ -1072,16 +1104,9 @@
     });
 
     document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") {
-        // 仅允许 Esc 关闭只读的云端还原弹窗，防止在设置或目标表单内按键误关丢失内容
-        const order = ["modal-target", "modal-restore", "modal-settings"];
-        const top = order.find((id) => !$(id).classList.contains("hidden"));
-        if (top === "modal-restore") closeModal(top);
+      if (e.key === "Escape" && state.activeView === "restore") {
+        switchView("dashboard");
       }
-    });
-
-    document.querySelectorAll(".modal-close").forEach((btn) => {
-      btn.addEventListener("click", (e) => closeModal(e.currentTarget.dataset.close));
     });
 
     $("btn-toast-close").addEventListener("click", hideToast);
@@ -1095,12 +1120,14 @@
       persistConfigImmediate();
     });
 
-    $("btn-open-settings").addEventListener("click", () => {
-      populateSettingsModal();
-      openModal("modal-settings");
-    });
-
-    $("btn-open-restore").addEventListener("click", () => openRestoreModal(null));
+    $("btn-nav-dashboard").addEventListener("click", () => switchView("dashboard"));
+    $("btn-open-settings").addEventListener("click", () => switchView("settings"));
+    $("btn-open-restore").addEventListener("click", () => openRestoreView(null));
+    $("btn-settings-back").addEventListener("click", () => switchView("dashboard"));
+    $("btn-target-back").addEventListener("click", leaveTargetEditor);
+    $("btn-target-cancel").addEventListener("click", leaveTargetEditor);
+    $("btn-restore-back").addEventListener("click", () => switchView("dashboard"));
+    $("btn-restore-cancel").addEventListener("click", () => switchView("dashboard"));
 
     $("btn-sync-primary").addEventListener("click", () => {
       if (state.isSyncing) {
@@ -1513,15 +1540,12 @@
       if (idx >= 0) state.config.targets[idx] = draft;
       else state.config.targets.push(draft);
 
-      closeModal("modal-target");
       persistConfigImmediate();
       renderAllMain();
-      if (!$("modal-settings").classList.contains("hidden")) {
-        renderSettingsTargetsMiniList();
-      }
+      switchView(state.targetReturnView || "dashboard");
     });
 
-    // Restore modal events
+    // Restore view events
     $("restore-target-select").addEventListener("change", (e) => {
       void loadRestoreFiles(e.currentTarget.value);
     });
@@ -1545,7 +1569,7 @@
             targetId: state.restore.targetId,
             targetDir: picked,
           });
-          closeModal("modal-restore");
+          switchView("dashboard");
         }
       } catch (err) {
         showToast(String(err));

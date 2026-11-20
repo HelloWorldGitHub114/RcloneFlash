@@ -135,6 +135,31 @@ html, body {
   gap: 8px;
   flex-wrap: wrap;
 }
+.nav-group {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px;
+  gap: 3px;
+  border-radius: 10px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+}
+.nav-group .btn-nav {
+  background: transparent;
+  color: var(--text-sub);
+  border-radius: 7px;
+  padding: 4px 11px;
+}
+.nav-group .btn-nav:hover:not(:disabled) {
+  background: var(--surface);
+  color: var(--text);
+}
+.nav-group .btn-nav.active {
+  background: var(--surface);
+  color: var(--accent);
+  border-color: rgba(91, 77, 245, 0.28);
+  box-shadow: var(--shadow-sm);
+}
 
 /* Badges & Pills */
 .badge {
@@ -162,8 +187,12 @@ html, body {
   font-family: inherit;
   font-weight: 600;
   cursor: pointer;
+  outline: none;
   transition: background 0.14s, border-color 0.14s, opacity 0.14s;
   white-space: nowrap;
+}
+.btn:focus-visible {
+  box-shadow: 0 0 0 2px rgba(91, 77, 245, 0.35);
 }
 .btn:disabled { opacity: 0.55; cursor: not-allowed; }
 .btn-sm { padding: 6px 12px; font-size: 12.5px; }
@@ -498,30 +527,13 @@ input[type="checkbox"] {
 .input-row { display: flex; align-items: center; gap: 6px; }
 .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; }
 
-/* Modals */
-.modal-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 40;
-  background: rgba(15, 23, 42, 0.45);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 18px;
-}
-.modal {
-  width: 100%;
-  max-width: 720px;
-  max-height: 88vh;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 18px;
-  box-shadow: var(--shadow-lg);
-  display: flex;
-  flex-direction: column;
+/* Full-page Subviews */
+.page-panel {
+  margin-top: 14px;
+  padding: 0;
   overflow: hidden;
 }
-.modal-header {
+.page-head {
   padding: 14px 18px;
   border-bottom: 1px solid var(--border);
   display: flex;
@@ -529,8 +541,14 @@ input[type="checkbox"] {
   justify-content: space-between;
   gap: 12px;
 }
-.modal-header h3 { margin: 0; font-size: 15px; font-weight: 700; }
-.modal-sub-row { display: flex; align-items: center; gap: 10px; margin-top: 2px; flex-wrap: wrap; }
+.page-head-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.page-head h3 { margin: 0; font-size: 15.5px; font-weight: 700; }
+.page-sub-row { display: flex; align-items: center; gap: 10px; margin-top: 2px; flex-wrap: wrap; }
 .autosave-pill {
   font-size: 11px;
   font-weight: 600;
@@ -541,15 +559,14 @@ input[type="checkbox"] {
 }
 .autosave-pill.saving { background: var(--accent-soft); color: var(--accent); }
 
-.modal-body {
-  padding: 16px 18px;
-  overflow-y: auto;
+.page-body {
+  padding: 18px;
   display: flex;
   flex-direction: column;
   gap: 14px;
 }
-.modal-footer {
-  padding: 12px 18px;
+.page-footer {
+  padding: 13px 18px;
   border-top: 1px solid var(--border);
   display: flex;
   align-items: center;
@@ -663,14 +680,15 @@ input[type="checkbox"] {
 .mode-card-title { font-size: 12.5px; font-weight: 700; }
 .mode-card-desc { font-size: 11.5px; color: var(--text-muted); margin-top: 3px; line-height: 1.4; }
 
-/* Restore Modal */
+/* Restore View */
 .restore-toolbar {
   display: grid;
   grid-template-columns: 180px 1fr auto;
   gap: 8px;
 }
 .restore-list {
-  max-height: 330px;
+  min-height: 220px;
+  max-height: calc(100vh - 330px);
   overflow-y: auto;
   border: 1px solid var(--border);
   border-radius: 12px;
