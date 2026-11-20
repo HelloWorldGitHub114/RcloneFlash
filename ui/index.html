@@ -1,0 +1,410 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RcloneFlash</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-logo" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="4" y="11" width="16" height="10" rx="2.5"></rect>
+            <path d="M8 11V7a4 4 0 0 1 8 0v4"></path>
+            <circle cx="12" cy="16" r="1.2" fill="currentColor" stroke="none"></circle>
+          </svg>
+        </div>
+        <div class="brand-meta">
+          <div class="brand-title-row">
+            <h1>RcloneFlash</h1>
+            <span id="status-badge" class="badge badge-muted">加载中</span>
+          </div>
+          <p id="brand-subtitle" class="subtitle">轻量级 Rclone 加密同步</p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <button id="btn-theme" class="btn btn-ghost btn-sm" type="button" title="切换外观主题">主题：跟随系统</button>
+        <button id="btn-open-restore" class="btn btn-secondary btn-sm" type="button">云端还原</button>
+        <button id="btn-open-settings" class="btn btn-secondary btn-sm" type="button">设置</button>
+        <button id="btn-sync-primary" class="btn btn-primary btn-sm" type="button">立即同步</button>
+      </div>
+    </header>
+
+    <!-- Toast Banner -->
+    <div id="toast-banner" class="toast hidden">
+      <span id="toast-text"></span>
+      <button id="btn-toast-close" class="btn-icon" type="button" aria-label="关闭提示">×</button>
+    </div>
+
+    <!-- Main Dashboard -->
+    <main class="main-content">
+      <!-- Overview Card -->
+      <section class="card overview-card">
+        <div class="overview-top">
+          <div class="folder-info">
+            <div class="label-sm">本地同步文件夹</div>
+            <div id="dash-local-dir" class="folder-path">未配置本地同步文件夹</div>
+          </div>
+          <div class="overview-btns">
+            <button id="btn-open-folder" class="btn btn-secondary btn-sm" type="button">打开目录</button>
+          </div>
+        </div>
+
+        <div class="pill-strip" id="overview-pills">
+          <span id="pill-crypt" class="meta-pill">端到端加密：开启</span>
+          <span id="pill-watch" class="meta-pill">变更监听：待命</span>
+          <span id="pill-periodic" class="meta-pill">定时周期：关闭</span>
+          <span id="pill-rclone" class="meta-pill">内核检测中...</span>
+          <button id="btn-skip-debounce" class="btn btn-ghost btn-xs hidden" type="button">跳过等待立即同步</button>
+        </div>
+
+        <!-- Bisync Bar -->
+        <div id="bisync-bar" class="bisync-bar hidden">
+          <div class="bisync-left">
+            <label class="switch-inline">
+              <input id="dash-bisync-toggle" type="checkbox" />
+              <span>主盘双向同步</span>
+            </label>
+            <select id="dash-bisync-target" class="select-sm"></select>
+            <label class="switch-inline muted">
+              <input id="dash-bisync-auto" type="checkbox" />
+              <span>自动参与全量同步</span>
+            </label>
+          </div>
+          <button id="btn-run-bisync" class="btn btn-secondary btn-sm" type="button">立即双向同步</button>
+        </div>
+
+        <!-- Live Progress Box -->
+        <div id="progress-box" class="progress-box hidden">
+          <div class="progress-head">
+            <span id="prog-title" class="prog-title">正在同步...</span>
+            <span id="prog-pct" class="prog-pct">0%</span>
+          </div>
+          <div class="progress-track">
+            <div id="prog-fill" class="progress-fill" style="width: 0%"></div>
+          </div>
+          <div class="progress-foot">
+            <span id="prog-file" class="prog-file">正在对比文件差异...</span>
+            <span id="prog-stats" class="prog-stats">0 B/s</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Storage Targets Section -->
+      <section class="section">
+        <div class="section-head">
+          <h2>存储目标 <span id="targets-count" class="count-chip">0</span></h2>
+          <div class="section-actions">
+            <button id="btn-dash-import" class="btn btn-ghost btn-sm" type="button">导入 rclone.conf</button>
+            <button id="btn-dash-add-target" class="btn btn-secondary btn-sm" type="button">+ 添加目标</button>
+          </div>
+        </div>
+        <div id="targets-container" class="targets-grid"></div>
+      </section>
+
+      <!-- History Section -->
+      <section class="section">
+        <div class="section-head">
+          <h2>同步历史 <span id="history-count" class="count-chip">0</span></h2>
+          <div class="section-actions">
+            <button id="btn-clear-history" class="btn btn-ghost btn-sm" type="button">清空记录</button>
+          </div>
+        </div>
+        <div id="history-container" class="history-list"></div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Settings Modal -->
+  <div id="modal-settings" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <div>
+          <h3>设置</h3>
+          <div class="modal-sub-row">
+            <span id="settings-data-dir" class="muted text-xs"></span>
+            <span id="autosave-pill" class="autosave-pill">自动保存就绪</span>
+          </div>
+        </div>
+        <button class="btn-icon modal-close" data-close="modal-settings" type="button" aria-label="关闭">×</button>
+      </div>
+
+      <div class="modal-body">
+        <div id="settings-error-box" class="alert alert-danger hidden"></div>
+
+        <!-- 1. Folder & Startup -->
+        <div class="setting-group">
+          <div class="group-title">本地目录与启动</div>
+          <div class="field">
+            <label for="set-local-dir">本地同步文件夹</label>
+            <div class="input-row">
+              <input id="set-local-dir" type="text" placeholder="选择需要同步的本地文件夹" />
+              <button id="btn-browse-local" class="btn btn-secondary btn-sm" type="button">选择</button>
+            </div>
+          </div>
+
+          <label class="toggle-row">
+            <div>
+              <div class="toggle-title">打开软件时自动同步</div>
+            </div>
+            <input id="set-launch-sync" type="checkbox" />
+          </label>
+
+          <label class="toggle-row">
+            <div>
+              <div class="toggle-title">关闭窗口时缩进托盘挂后台</div>
+              <div class="toggle-desc">关窗时自动销毁界面进程，仅保留轻量后台托盘服务继续监听同步</div>
+            </div>
+            <input id="set-minimize-tray" type="checkbox" />
+          </label>
+
+          <label class="toggle-row">
+            <div>
+              <div class="toggle-title">开机自启（后台托盘静默常驻）</div>
+            </div>
+            <input id="set-autostart" type="checkbox" />
+          </label>
+        </div>
+
+        <!-- 2. Watch, Schedule & Retention -->
+        <div class="setting-group">
+          <div class="group-title">监听、定时与归档</div>
+
+          <label class="toggle-row">
+            <div>
+              <div class="toggle-title">文件变更自动监听同步</div>
+            </div>
+            <input id="set-watch-enabled" type="checkbox" />
+          </label>
+
+          <div class="grid-2">
+            <div class="field">
+              <label for="set-debounce">编辑防抖等待（秒，3–600）</label>
+              <input id="set-debounce" type="number" min="3" max="600" />
+            </div>
+            <div class="field">
+              <label for="set-interval">定时周期（分钟，0=关闭，重开可补漏）</label>
+              <input id="set-interval" type="number" min="0" max="10080" />
+            </div>
+            <div class="field">
+              <label for="set-retention">云端历史归档保留（天，0=永久）</label>
+              <input id="set-retention" type="number" min="0" max="3650" />
+            </div>
+            <div class="field">
+              <label for="set-history-limit">本地历史记录保留（条）</label>
+              <input id="set-history-limit" type="number" min="1" max="2000" />
+            </div>
+          </div>
+        </div>
+
+        <!-- 3. Encryption -->
+        <div class="setting-group">
+          <div class="group-title-row">
+            <div class="group-title">端到端加密 (crypt)</div>
+            <label class="switch-inline">
+              <input id="set-crypt-enabled" type="checkbox" />
+              <span>启用加密</span>
+            </label>
+          </div>
+
+          <div id="crypt-fields-wrap">
+            <div class="grid-2">
+              <div class="field">
+                <label for="set-crypt-pass">加密主密码</label>
+                <div class="input-row">
+                  <input id="set-crypt-pass" type="password" placeholder="至少建议 12 位随机密码" />
+                  <button id="btn-toggle-pass" class="btn btn-ghost btn-xs" type="button">显隐</button>
+                  <button id="btn-gen-pass" class="btn btn-secondary btn-xs" type="button">生成</button>
+                </div>
+              </div>
+              <div class="field">
+                <label for="set-crypt-salt">加密盐值（可选增强）</label>
+                <div class="input-row">
+                  <input id="set-crypt-salt" type="password" placeholder="可选，建议随机生成" />
+                  <button id="btn-toggle-salt" class="btn btn-ghost btn-xs" type="button">显隐</button>
+                  <button id="btn-gen-salt" class="btn btn-secondary btn-xs" type="button">生成</button>
+                </div>
+              </div>
+            </div>
+            <div class="crypt-footer">
+              <span class="muted text-xs">密码经本机系统加密保险箱保存，请务必离线复制保存恢复指南。</span>
+              <button id="btn-copy-recovery" class="btn btn-secondary btn-xs" type="button">复制恢复指南</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 4. Targets Management -->
+        <div class="setting-group">
+          <div class="group-title-row">
+            <div class="group-title">存储目标管理</div>
+            <div class="input-row">
+              <button id="btn-set-import" class="btn btn-secondary btn-xs" type="button">导入 rclone.conf</button>
+              <button id="btn-set-add-target" class="btn btn-primary btn-xs" type="button">+ 添加目标</button>
+            </div>
+          </div>
+          <div id="set-import-msg" class="alert alert-info hidden"></div>
+          <div id="set-targets-list" class="mini-list"></div>
+        </div>
+
+        <!-- 5. Performance & Rclone Core -->
+        <div class="setting-group">
+          <div class="group-title">性能与 Rclone 内核</div>
+
+          <div class="toggle-row">
+            <div>
+              <div class="toggle-title">网页低内存模式（关闭 GPU 合成）</div>
+              <div class="toggle-desc">禁用硬件 GPU 合成并启用低内存回收策略，重建或重开窗口后生效</div>
+            </div>
+            <div class="input-row">
+              <button id="btn-rebuild-win" class="btn btn-secondary btn-xs hidden" type="button">立即重建窗口生效</button>
+              <input id="set-low-memory" type="checkbox" />
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="set-rclone-path">自定义 rclone 内核路径（留空自动查找同目录或 PATH）</label>
+            <div class="input-row">
+              <input id="set-rclone-path" type="text" placeholder="留空自动搜索 rclone.exe" />
+              <button id="btn-browse-rclone" class="btn btn-secondary btn-sm" type="button">选择</button>
+              <button id="btn-clear-rclone" class="btn btn-ghost btn-sm" type="button">重置</button>
+            </div>
+            <div id="rclone-probe-status" class="probe-status muted text-xs"></div>
+          </div>
+
+          <div class="field">
+            <label for="set-theme">外观主题</label>
+            <select id="set-theme">
+              <option value="system">跟随系统</option>
+              <option value="light">浅色模式</option>
+              <option value="dark">深色模式</option>
+            </select>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Target Editor Modal -->
+  <div id="modal-target" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <h3 id="target-modal-title">添加存储目标</h3>
+        <button class="btn-icon modal-close" data-close="modal-target" type="button" aria-label="关闭">×</button>
+      </div>
+
+      <div class="modal-body">
+        <div id="target-form-error" class="alert alert-danger hidden"></div>
+
+        <div class="grid-2">
+          <div class="field">
+            <label for="tgt-name">目标名称</label>
+            <input id="tgt-name" type="text" placeholder="例如：我的 WebDAV 网盘" />
+          </div>
+          <div class="field">
+            <label for="tgt-remote-dir">远端目录</label>
+            <input id="tgt-remote-dir" type="text" placeholder="RcloneFlash" />
+          </div>
+        </div>
+
+        <div class="field">
+          <label>传输协议</label>
+          <div id="tgt-proto-tabs" class="proto-tabs">
+            <button class="proto-tab" data-proto="webdav" type="button">WebDAV</button>
+            <button class="proto-tab" data-proto="s3" type="button">S3 对象存储</button>
+            <button class="proto-tab" data-proto="sftp" type="button">SFTP</button>
+            <button class="proto-tab" data-proto="local" type="button">本地 / 移动盘</button>
+            <button class="proto-tab" data-proto="__more__" type="button">全部协议</button>
+          </div>
+        </div>
+
+        <div id="tgt-more-picker" class="more-picker hidden">
+          <div class="grid-2">
+            <div class="field">
+              <label for="tgt-provider-search">搜索协议</label>
+              <input id="tgt-provider-search" type="text" placeholder="输入 onedrive / drive / dropbox..." />
+            </div>
+            <div class="field">
+              <label for="tgt-provider-select">选择协议</label>
+              <select id="tgt-provider-select"></select>
+            </div>
+          </div>
+          <div id="tgt-provider-desc" class="muted text-xs"></div>
+        </div>
+
+        <!-- OAuth helper -->
+        <div id="tgt-oauth-box" class="oauth-box hidden">
+          <div>
+            <div class="toggle-title">支持浏览器 OAuth 一键授权</div>
+            <div class="toggle-desc">将唤醒浏览器登录并自动回填授权 Token</div>
+          </div>
+          <div class="input-row">
+            <button id="btn-tgt-oauth" class="btn btn-primary btn-sm" type="button">浏览器授权</button>
+            <button id="btn-tgt-oauth-cancel" class="btn btn-ghost btn-sm hidden" type="button">取消授权</button>
+          </div>
+        </div>
+
+        <div id="tgt-options-container" class="options-grid"></div>
+
+        <div id="tgt-advanced-wrap" class="hidden">
+          <button id="btn-tgt-advanced" class="btn btn-ghost btn-xs" type="button">展开高级选项</button>
+          <div id="tgt-advanced-container" class="options-grid hidden"></div>
+        </div>
+
+        <div class="field">
+          <label>同步策略</label>
+          <div id="tgt-mode-cards" class="mode-cards"></div>
+        </div>
+
+        <div id="tgt-test-result" class="alert hidden"></div>
+      </div>
+
+      <div class="modal-footer">
+        <button id="btn-tgt-test" class="btn btn-secondary btn-sm" type="button">测试连接</button>
+        <div class="footer-right">
+          <button class="btn btn-ghost btn-sm modal-close" data-close="modal-target" type="button">取消</button>
+          <button id="btn-tgt-save" class="btn btn-primary btn-sm" type="button">保存目标</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Cloud Restore Modal -->
+  <div id="modal-restore" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <div>
+          <h3>云端快照查看与还原</h3>
+          <p class="muted text-xs">自动解密读取云端目录清单并下载到指定本地文件夹</p>
+        </div>
+        <button class="btn-icon modal-close" data-close="modal-restore" type="button" aria-label="关闭">×</button>
+      </div>
+
+      <div class="modal-body">
+        <div class="restore-toolbar">
+          <select id="restore-target-select"></select>
+          <input id="restore-search" type="text" placeholder="搜索文件名或路径..." />
+          <button id="btn-restore-refresh" class="btn btn-secondary btn-sm" type="button">刷新清单</button>
+        </div>
+        <div id="restore-stats" class="muted text-xs"></div>
+        <div id="restore-error" class="alert alert-danger hidden"></div>
+        <div id="restore-list" class="restore-list"></div>
+      </div>
+
+      <div class="modal-footer">
+        <span class="muted text-xs">建议还原到一个空目录以防覆盖当前正在编辑的文件</span>
+        <div class="footer-right">
+          <button class="btn btn-ghost btn-sm modal-close" data-close="modal-restore" type="button">关闭</button>
+          <button id="btn-restore-start" class="btn btn-primary btn-sm" type="button">选择目录并下载还原</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

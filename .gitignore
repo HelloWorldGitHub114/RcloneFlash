@@ -1,0 +1,33 @@
+# Rust & Tauri 构建产物
+target/
+gen/
+*.pdb
+
+# 打包输出目录与外部内核二进制
+release-portable/
+release-pure/
+binaries/
+*.exe
+*.dll
+
+# 用户个人配置、加密凭据、同步状态与 WebView2 缓存
+rcloneflash-data/
+**/rcloneflash-data/
+vaultsync-data/
+**/vaultsync-data/
+webview2/
+webview2-low/
+bisync/
+*.vault
+config.vault
+config.json
+history.json
+rclone.conf
+*.rclone.conf
+.rcloneflash.lock
+
+# 测试与临时文件
+_test_*/
+_smoke_*/
+*.log
+*.tmp
