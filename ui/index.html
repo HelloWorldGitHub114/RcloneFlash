@@ -33,6 +33,7 @@
           <button id="btn-nav-dashboard" class="btn btn-nav btn-sm active" type="button">总览</button>
           <button id="btn-open-restore" class="btn btn-nav btn-sm" type="button">云端还原</button>
           <button id="btn-open-settings" class="btn btn-nav btn-sm" type="button">设置</button>
+          <button id="btn-open-guide" class="btn btn-nav btn-sm" type="button">指南</button>
         </div>
         <button id="btn-sync-primary" class="btn btn-primary btn-sm" type="button">立即同步</button>
       </div>
@@ -66,15 +67,24 @@
           <button id="btn-skip-debounce" class="btn btn-ghost btn-xs hidden" type="button">跳过等待立即同步</button>
         </div>
 
+        <!-- First-time Onboarding Hint (auto-hides once ready) -->
+        <div id="onboarding-hint" class="onboarding-hint hidden">
+          <span>新手向导：还需完成 选文件夹、配置加密密码、添加存储目标，即可自动同步。</span>
+          <div class="onboarding-actions">
+            <button id="btn-onboarding-guide" class="btn btn-secondary btn-xs" type="button">1 分钟看懂使用指南</button>
+            <button id="btn-onboarding-setup" class="btn btn-primary btn-xs" type="button">去设置目录与密码</button>
+          </div>
+        </div>
+
         <!-- Bisync Bar -->
-        <div id="bisync-bar" class="bisync-bar hidden">
+        <div id="bisync-bar" class="bisync-bar hidden" title="双向同步基于上次对账快照互相同步较新改动：单端新增/删改会反映到另一端，两端同时修改同一文件时较新端保留原名、较旧端重命名带 conflict 后缀并归档旧版到远端 history">
           <div class="bisync-left">
-            <label class="switch-inline">
+            <label class="switch-inline" title="最多指定 1 个存储目标作为双向同步主盘（使用 rclone bisync）">
               <input id="dash-bisync-toggle" type="checkbox" />
               <span>主盘双向同步</span>
             </label>
             <select id="dash-bisync-target" class="select-sm"></select>
-            <label class="switch-inline muted">
+            <label class="switch-inline muted" title="开启后，每次点击「立即同步」或自动触发同步时，先与主盘双向合并较新变更，再同步至其余启用目标">
               <input id="dash-bisync-auto" type="checkbox" />
               <span>自动参与全量同步</span>
             </label>
@@ -181,6 +191,7 @@
           <label class="toggle-row">
             <div>
               <div class="toggle-title">文件变更自动监听同步</div>
+              <div class="toggle-desc">实时监听本地改动，防抖倒计时结束即自动同步（不依赖下方定时周期）</div>
             </div>
             <input id="set-watch-enabled" type="checkbox" />
           </label>
@@ -191,7 +202,7 @@
               <input id="set-debounce" type="number" min="3" max="600" />
             </div>
             <div class="field">
-              <label for="set-interval">定时周期（分钟，0=关闭，重开可补漏）</label>
+              <label for="set-interval">定时周期（分钟，0=关闭）</label>
               <input id="set-interval" type="number" min="0" max="10080" />
             </div>
             <div class="field">
@@ -203,6 +214,7 @@
               <input id="set-history-limit" type="number" min="1" max="2000" />
             </div>
           </div>
+          <div class="muted text-xs">定时周期与监听相互独立：用于关闭监听时按时备份、双向主盘定期拉取远端改动，以及软件重启后自动补漏过期周期。</div>
         </div>
 
         <!-- 3. Encryption -->
@@ -406,6 +418,111 @@
         <div class="footer-right">
           <button id="btn-restore-cancel" class="btn btn-ghost btn-sm" type="button">返回</button>
           <button id="btn-restore-start" class="btn btn-primary btn-sm" type="button">选择目录并下载还原</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- User Guide View -->
+    <section id="view-guide" class="page-panel card hidden" aria-label="使用指南">
+      <div class="page-head">
+        <div class="page-head-left">
+          <button id="btn-guide-back" class="btn btn-secondary btn-sm" type="button">← 返回总览</button>
+          <div>
+            <h3>使用指南（大白话手把手教程）</h3>
+            <div class="muted text-xs">无需提前了解 rclone 命令行，按下面步骤就能看懂所有同步规则</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="page-body">
+        <!-- Step-by-step quick start -->
+        <div class="setting-group">
+          <div class="group-title">一、三步开始第一次自动加密同步</div>
+          <div class="guide-steps">
+            <div class="guide-step-card">
+              <span class="guide-step-badge">第 1 步</span>
+              <div class="guide-item-title">选本地同步文件夹</div>
+              <div class="guide-item-desc">去顶栏「设置」里选择要备份的文件夹。本地目录始终保留普通明文，任意软件照常打开编辑；目录里的全部文件都会同步，不设默认过滤规则。</div>
+            </div>
+            <div class="guide-step-card">
+              <span class="guide-step-badge">第 2 步</span>
+              <div class="guide-item-title">设端到端加密密码（推荐）</div>
+              <div class="guide-item-desc">在「设置」点击「生成」主密码与可选盐值。开启后上传到云端的文件名、目录名与文件内容都会先加密；密码只存在本机保险箱，建议立刻点「复制恢复指南」存一份离线备份。</div>
+            </div>
+            <div class="guide-step-card">
+              <span class="guide-step-badge">第 3 步</span>
+              <div class="guide-item-title">添加至少一个存储目标</div>
+              <div class="guide-item-desc">支持 WebDAV、S3 对象存储、SFTP、本地/移动硬盘，以及「全部协议」里的 OneDrive 等几十种云盘（支持浏览器一键 OAuth 授权）。填好先点「测试连接」通过再保存。</div>
+            </div>
+          </div>
+          <div class="guide-actions-bar">
+            <button id="btn-guide-go-settings" class="btn btn-secondary btn-sm" type="button">打开设置配置目录与加密</button>
+            <button id="btn-guide-go-target" class="btn btn-primary btn-sm" type="button">+ 去添加存储目标</button>
+          </div>
+        </div>
+
+        <!-- Auto trigger mechanism -->
+        <div class="setting-group">
+          <div class="group-title">二、什么时候会自动同步？（为什么定时关了改文件还是会传）</div>
+          <div class="guide-qa-list">
+            <div class="guide-qa-item">
+              <div class="guide-item-title">1. 文件变更监听 + 防抖等待（默认开启，等待 20 秒）</div>
+              <div class="guide-item-desc">只要软件在运行（打开窗口或缩进右下角托盘），一旦检测到本地文件夹发生新增、修改或删除，就会开始倒计时；连续保存多个文件时会自动重置计时，停手等够秒数后立刻自动同步。<strong>这项功能不依赖「定时周期」开关</strong>，想停用只需在设置里关闭「文件变更自动监听同步」。</div>
+            </div>
+            <div class="guide-qa-item">
+              <div class="guide-item-title">2. 定时周期（默认 0 分钟关闭）的作用</div>
+              <div class="guide-item-desc">定时周期和实时监听是两套独立机制，主要用来补齐实时监听做不到的三件事：① 开启双向同步时，定期把另一台电脑或网页端传上云端的新变化拉回本机；② 关掉实时监听避免编译或写临时文件时频繁触发，改按固定分钟数批量备份；③ 软件关闭或电脑关机错过周期后，下次重启软件会自动检测到已超时并执行一次「定时到期补漏同步」。</div>
+            </div>
+            <div class="guide-qa-item">
+              <div class="guide-item-title">3. 启动软件自动同步（默认开启）</div>
+              <div class="guide-item-desc">每次打开软件时立刻执行一轮对比与同步；如果程序启动时带着 <code>--tray</code>（如开机自启），同样会在后台静默执行。</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Sync strategies & bisync -->
+        <div class="setting-group">
+          <div class="group-title">三、单向备份与「主盘双向同步」分别怎么工作？</div>
+          <div class="guide-qa-list">
+            <div class="guide-qa-item">
+              <div class="guide-item-title">单目标的三种单向策略（本地 → 云端/移动盘）</div>
+              <div class="guide-item-desc">
+                <strong>镜像同步（省空间）：</strong>保持云端与本地完全一致；本地删掉或改掉的文件，云端也会跟着删掉或覆盖。<br />
+                <strong>仅增改不删：</strong>只把本地新增和修改过的文件传到云端，本地删除的文件云端会继续留着。<br />
+                <strong>镜像 + 历史归档：</strong>云端主目录同步最新版本，被覆盖的旧版本或本地删除的文件会自动移进远端加密 <code>history/日期时间/</code> 目录，按设定天数定期清理（填 0 永久保存）。
+              </div>
+            </div>
+            <div class="guide-qa-item">
+              <div class="guide-item-title">主盘双向同步（<code>rclone bisync</code>）：本地 ⇄ 云端互传</div>
+              <div class="guide-item-desc">
+                <strong>记账比对原理：</strong>软件会在数据目录保存一份上次双向对账快照账本（<code>rcloneflash-data/bisync</code>）。下次双向同步时对照“本地、云端、上次账本”三方状态：只在本地增删改的文件会推给云端，只在云端（例如另一台电脑传上去）增删改的文件也会自动拉回本地。<br />
+                <strong>冲突保护：</strong>如果同一个文件在两次同步之间两边同时被改过，修改时间较新的那份保留原文件名，较旧的那份不会被直接丢弃，而是重命名加上 <code>conflict</code> 后缀放到两边，并把旧版归档到远端 <code>history/</code>，方便你人工比对保留。<br />
+                <strong>搭配多目标使用：</strong>勾选「自动参与全量同步」后，每次一键同步会先与双向主盘完成双向合并，再把合并后的最新本地目录单向备份给其他已启用的目标盘。
+              </div>
+            </div>
+            <div class="guide-warn-box">
+              <strong>双向同步新手提醒：</strong>首次把某个目标设为双向或切换目录配对时，系统会自动执行一次首次基准对齐（较新文件优先）。初次配对前请确认主盘与本地状态，避免拿一个全新空文件夹直接配对存有大量重要数据的盘（建议提前做好备份或先从「云端还原」把资料下载到本地后再开双向）。
+            </div>
+          </div>
+        </div>
+
+        <!-- FAQ -->
+        <div class="setting-group">
+          <div class="group-title">四、常见疑问与实用小技巧</div>
+          <div class="guide-qa-list">
+            <div class="guide-qa-item">
+              <div class="guide-item-title">为什么开启加密后，本地改一下文件名会重新上传？</div>
+              <div class="guide-item-desc">加密模式下，为了防止内容被猜测，每个文件加密后都会混入随机盐（密文校验值与本地明文不同）。正常使用中，只要密码与盐值不变，软件能直接解密识别云端所有旧文件并跳过未改动文件；但在本地重命名文件时，由于密文内容哈希无法直接与旧文件名匹配，新版名称会重新加密上传一次，旧名称则按目标策略删除、保留或归档进 <code>history</code>。</div>
+            </div>
+            <div class="guide-qa-item">
+              <div class="guide-item-title">换新电脑或重装系统后怎么恢复云端加密文件？</div>
+              <div class="guide-item-desc">在「设置」中填入同一套加密主密码与盐值（可提前点击「复制恢复指南」保存离线凭据），添加原网盘目标并点击顶栏「云端还原」，软件会自动解密列出远端 <code>files</code> 目录内的全部当前文件，选一个空白文件夹即可完整下载还原。如果之前用了「镜像 + 历史归档」，也可参照恢复指南用命令行读取 <code>history</code> 目录中的旧版本。</div>
+            </div>
+            <div class="guide-qa-item">
+              <div class="guide-item-title">怎么把后台挂机内存压到最低、不写 C 盘？</div>
+              <div class="guide-item-desc">本软件的所有配置、加密凭据（<code>config.vault</code>）、同步历史与网页缓存均存放在程序同级的 <code>rcloneflash-data/</code> 目录内（仅当所在目录只读时才会写入系统配置目录）。在「设置」开启「关闭窗口时缩进托盘挂后台」，关窗时会彻底销毁界面进程、仅保留极轻的后台监听进程；如果配置偏低，也可开启「网页低内存模式」并重建窗口生效。</div>
+            </div>
+          </div>
         </div>
       </div>
     </section>

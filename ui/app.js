@@ -294,8 +294,9 @@
       box.classList.add("hidden");
     }
 
-    // Restore button availability
+    // Restore button & onboarding hint
     $("btn-open-restore").disabled = !cfg.targets || cfg.targets.length === 0;
+    $("onboarding-hint")?.classList.toggle("hidden", !!state.isReady);
   }
 
   function renderBisyncBar() {
@@ -638,6 +639,7 @@
       settings: "view-settings",
       target: "view-target",
       restore: "view-restore",
+      guide: "view-guide",
     };
     Object.entries(views).forEach(([key, elId]) => {
       $(elId).classList.toggle("hidden", key !== viewName);
@@ -647,6 +649,7 @@
     $("btn-nav-dashboard").classList.toggle("active", viewName === "dashboard");
     $("btn-open-restore").classList.toggle("active", viewName === "restore");
     $("btn-open-settings").classList.toggle("active", viewName === "settings");
+    $("btn-open-guide").classList.toggle("active", viewName === "guide");
 
     if (viewName === "settings") {
       populateSettingsView();
@@ -1104,7 +1107,7 @@
     });
 
     document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && state.activeView === "restore") {
+      if (e.key === "Escape" && (state.activeView === "restore" || state.activeView === "guide")) {
         switchView("dashboard");
       }
     });
@@ -1123,7 +1126,13 @@
     $("btn-nav-dashboard").addEventListener("click", () => switchView("dashboard"));
     $("btn-open-settings").addEventListener("click", () => switchView("settings"));
     $("btn-open-restore").addEventListener("click", () => openRestoreView(null));
+    $("btn-open-guide").addEventListener("click", () => switchView("guide"));
     $("btn-settings-back").addEventListener("click", () => switchView("dashboard"));
+    $("btn-guide-back").addEventListener("click", () => switchView("dashboard"));
+    $("btn-guide-go-settings").addEventListener("click", () => switchView("settings"));
+    $("btn-guide-go-target").addEventListener("click", () => openTargetEditor(null));
+    $("btn-onboarding-guide").addEventListener("click", () => switchView("guide"));
+    $("btn-onboarding-setup").addEventListener("click", () => switchView("settings"));
     $("btn-target-back").addEventListener("click", leaveTargetEditor);
     $("btn-target-cancel").addEventListener("click", leaveTargetEditor);
     $("btn-restore-back").addEventListener("click", () => switchView("dashboard"));
