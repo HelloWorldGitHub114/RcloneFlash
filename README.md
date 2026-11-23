@@ -1,44 +1,158 @@
+<div align="center">
+
+<img src="icons/128x128.png" alt="RcloneFlash Icon" width="84" height="84" />
+
 # RcloneFlash
 
-轻量级、便携的 Rclone 桌面端自动加密同步工具，基于 **Tauri v2（Rust 后端 + 零框架原生 HTML/CSS/JS 前端）** 与 `rclone` 内核构建，支持端到端加密同步、定时与变更防抖自动上传、主盘双向同步、云端加密快照还原与便携绿色数据隔离。
+**轻量 · 真绿色 · 本地明文直改 + 云端端到端加密的 Rclone 桌面同步客户端**
 
-## 核心特性
+[![Rust](https://img.shields.io/badge/Rust-1.80%2B-orange?style=flat-square&logo=rust)](https://www.rust-lang.org/)
+[![Tauri](https://img.shields.io/badge/Tauri-v2-24C8DB?style=flat-square&logo=tauri)](https://v2.tauri.app/)
+[![Rclone](https://img.shields.io/badge/Core-Rclone_v1.67%2B-3B82F6?style=flat-square)](https://rclone.org/)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux-6366F1?style=flat-square)](#从源码构建)
+[![License](https://img.shields.io/badge/License-Apache--2.0-0F9F6E?style=flat-square)](LICENSE)
 
-- **本地明文编辑，云端端到端加密**：本地工作目录保持普通明文文件，可使用任意编辑器直接读写；同步时通过 `rclone crypt` 将文件名、目录名与文件内容加密后传输至远端。
-- **变更防抖监听、定时周期与启动同步**：
-  - 支持软件启动时自动执行一次增量同步。
-  - 基于原生文件系统事件监听（Windows `ReadDirectoryChangesW` / Linux `inotify`）实现可配置秒数（3 ~ 600 秒）的滑动防抖倒计时。
-  - 支持配置定时同步周期（分钟级，重启或开机联网后可自动补齐过期周期）。
-  - 无默认文件过滤规则，完整同步选定目录内的全部文件。
-- **多目标备份 + 可选单主盘双向同步**：
-  - 支持同时维护多个云端或本地/移动硬盘存储目标，可独立开关、测速或单目标触发。
-  - 支持指定至多 1 个主盘启用 `rclone bisync` 双向同步，状态文件隔离保存于数据目录内。
-- **支持 Rclone 全生态协议与导入**：
-  - 内置 WebDAV、S3 兼容对象存储（AWS / Cloudflare R2 / MinIO 等）、SFTP 及本地/移动盘快捷表单。
-  - 支持通过 `rclone config providers` 动态加载全部官方存储协议参数、`rclone authorize` 浏览器 OAuth 授权及导入现有 `rclone.conf`。
-- **三种同步策略与过期历史归档**：
-  - **镜像同步（默认）**：云端与本地保持一致，不保留历史旧版。
-  - **仅增改不删**：只上传新增与修改文件，本地删除不移除云端文件。
-  - **镜像 + 历史归档**：旧版本移入云端加密 `history` 目录，支持自定义保留天数（默认 30 天，填 0 不清理）。
-- **低开销静态单文件与托盘回收**：
-  - Windows Release 构建静态链接 `WebView2LoaderStatic` 与 C 运行时（`staticVCRuntime`），主程序零外部 DLL 依赖；提供内嵌 `rclone.exe` 的便携完整版与自定义内核路径的纯净单文件版两种打包形态。
-  - 开启「关闭窗口时缩进托盘挂后台」后，关闭窗口会彻底销毁界面 WebView2 子进程，仅保留轻量 Rust 守护进程负责托盘与后台监听；提供网页低内存模式开关（禁用 GPU 合成并启用 WebView2 低内存回收策略）。
-  - 配置、密钥及 WebView2 运行数据均默认保存在程序同级 `rcloneflash-data/` 目录（Windows 下配置与密码经 DPAPI 加密存于 `config.vault`，Linux 下以 `0600` 权限存于 `config.json`）。
+</div>
 
-## 开发与构建
+---
+
+## 为什么做 RcloneFlash？
+
+很多开发者、研究生和个人用户都遇到过同样的尴尬：
+
+- **直接用 `rclone` 命令行**：配置 `crypt` 加密层容易绕晕，明文凭据常驻系统盘 `rclone.conf`，缺少图形化防抖监听与同步日志，换电脑恢复还得翻命令文档；
+- **Electron / 重型网盘客户端**：打开就占上百 MB 内存，后台挂机也降不下来；还常往系统盘写满配置、日志和更新缓存，甚至把文件绑死在单一云盘生态里；
+- **网盘官方同步盘**：极少自带客户端零知识加密，云盘服务商和第三方能直接看到所有文件名与内容；想同时多盘冗余备份得装好几个客户端。
+
+**RcloneFlash** 基于 **Tauri v2（Rust 后端 + 零框架原生 HTML/CSS/JS 前端）** 驱动标准 `rclone` 内核：平时在本地文件夹**像普通文件一样直接读写明文**，同步时自动在客户端侧完成 **`rclone crypt` 文件名、目录名与内容端到端加密**后上传至一个或多个网盘/移动硬盘，并支持主盘双向同步、防抖监听、过期历史归档与一键快照还原。
+
+---
+
+## 与常见同步方案的对比
+
+| 对比维度 | RcloneFlash | 直接写 `rclone` 脚本 | 传统网盘官方客户端 | 重型 Electron / WebGUI 桌面工具 |
+| :--- | :--- | :--- | :--- | :--- |
+| **端到端加密** | 原生集成 `rclone crypt`，文件名与内容全加密 | 需手动串联配置与掩码命令 | 多数仅传输加密，云端明文可见 | 视工具而定，不少仅作远程管理 |
+| **本地编辑体验** | 本地目录保持普通明文，任意软件直接编辑 | 同左，但无可视化防抖反馈 | 本地明文，仅绑定单一平台 | 常需自行定时或手动点传输 |
+| **多盘与双向协同** | 支持「1 个双向主盘 + N 个单向副本盘」串联 | 需自行维护多条命令与锁机制 | 不支持跨服务商多盘冗余 | 多数不支持跨盘编排与防抖联动 |
+| **后台驻留开销** | 关窗缩进托盘时彻底销毁界面进程，仅留数 MB Rust 守护 | 命令行无常驻调度需另挂后台 | 常驻多进程，内存普遍偏高 | 常驻浏览器渲染进程，长期占用上百 MB |
+| **系统盘清洁度** | 全部配置、凭据与浏览器缓存收敛在同级 `rcloneflash-data/` | 默认写入 `%APPDATA%\rclone` | 写满 `AppData` 与注册表扩展 | 缓存普遍散落在用户目录 |
+| **新手上手门槛** | 全中文整页指引 + 内置「指南」教程 + 连接测试 | 门槛高，需熟记参数与排错 | 简单但功能受限 | 功能偏专业运维，术语密集 |
+
+---
+
+## 核心特性与设计取舍
+
+### 1. 极致轻量：单文件静态打包 + 关窗释放界面内存
+- **零外挂运行库（Windows）**：Release 构建通过静态 MSVC 运行时（`staticVCRuntime`）与 `WebView2LoaderStatic` 静态链接，主程序仅单个约 **4 MB** 的 `RcloneFlash.exe`，无需附带 `WebView2Loader.dll` 或安装 VC++ 运行库。
+- **真正释放 WebView2 进程**：开启「关闭窗口时缩进托盘挂后台」并点右上角关闭窗口时，后端会**直接销毁 Webview 窗口实例**，让所有 `msedgewebview2.exe` 子进程完全退出，内存中仅保留单个负责文件监听、定时调度与系统托盘的轻量 Rust 守护进程；从托盘或二次启动唤醒时再按需重建界面。
+- **网页低内存模式开关**：在设置中提供「关闭 GPU 合成 + 启用 WebView2 低内存回收目标级别（`SetMemoryUsageTargetLevel`）」开关，内存吃紧设备可一键切换并重建窗口生效。
+
+### 2. 真绿色便携：数据完全收敛在同级目录
+- 默认在 `RcloneFlash.exe` 同级创建 `rcloneflash-data/` 目录存放全部内容（仅当程序放在只读安装目录如 `Program Files` 下无法写入时，才回退至系统用户配置目录）：
+  - `config.vault`（Linux 下为 `config.json`）：软件设置与加密后的目标凭据；
+  - `history.json`：最近同步记录与详细日志（条数可配）；
+  - `bisync/`：主盘双向同步的快照账本与锁状态；
+  - `webview2/`（或 `webview2-low/`）：完全隔离的界面运行时数据目录，不污染用户 `C:` 盘 `AppData`。
+- 整体移动目录即可迁移配置，删除目录即可彻底清理，不留任何隐蔽后台服务（仅开机自启开关按需读写当前用户 `Run` 注册表项，关闭开关即干净移除）。
+
+### 3. 安全性核查：它到底有多安全？（诚实说明防护与边界）
+
+安全设计不靠黑盒承诺，以下是 RcloneFlash **实际做了什么** 以及 **明确防不住什么** 的完整边界说明：
+
+#### 软件为你做到的 4 层防护
+1. **云端零明文（`rclone crypt`）**：开启加密后，同步命令固定注入标准文件名加密（`standard`）、目录名加密（`true`）与内容加密；网盘服务商即使发生脱库或人工审查，也只能看到加密后的随机目录结构与密文数据。
+2. **本地凭据密文保存（Windows DPAPI）**：配置与密码经当前 Windows 登录账户的 `CryptProtectData` 加密存入 `config.vault`（[src/dpapi.rs](file:///E:/Projects/RcloneFlash/src/dpapi.rs)）。即使别人把整个目录从硬盘拷走或拿到另一台电脑上，也无法解出任何账号、S3 密钥或加密主密码。
+3. **运行时零明文配置落盘与命令行隔离**：所有 `rclone` 调用均携带 `--config NUL`（或 `/dev/null`），存储凭据与加密主密码先经 `rclone obscure` 混淆后通过子进程环境变量传入（[src/rclone.rs](file:///E:/Projects/RcloneFlash/src/rclone.rs)）。硬盘上**从不生成明文 `rclone.conf`**，任务管理器/进程列表也看不到明文密码参数。
+4. **全本地离线架构与严格 CSP**：不连接任何开发者服务器、无遥测统计、无自动联网更新；[tauri.conf.json](file:///E:/Projects/RcloneFlash/tauri.conf.json) 将网页策略锁定为 `'self'` 本地资源，且支持在设置里随时「复制恢复指南」，脱离本软件仍可用原生 `rclone` 恢复全部云端数据。
+
+#### 诚实披露的 4 条安全边界
+1. **本地同步文件夹是明文**：为了让你能像平时一样直接用 Word、VS Code 等软件打开文件编辑，本地同步目录保持正常明文；如需防物理丢失设备，建议配合系统 BitLocker 或全盘加密使用。
+2. **不防同权限本机恶意软件**：Windows DPAPI 的设计目标是防跨机复制和离线窃取；如果恶意程序已经以当前登录用户的相同权限在你电脑上运行，它同样有权访问当前用户目录并调用系统 DPAPI。
+3. **Linux 平台配置保护差异**：Linux / 类 Unix 平台当前将配置以 `0600` 文件权限存为 `config.json`（尚未接入系统密钥环），依赖系统账户隔离与磁盘加密保护。
+4. **网络传输依赖底层协议与服务端 TLS**：WebDAV / S3 / SFTP 传输链路安全性由你所填服务端决定（请确保 WebDAV 与 S3 接入点使用 `https://`）；同时因为零云端备份密码，**忘记主密码且未保存恢复指南时，云端密文数据无法找回**。
+
+### 4. 简单上手：内置大白话引导与全协议支持
+- **整页清晰导航，拒绝黑边弹窗误关**：主界面以「总览 / 云端还原 / 设置 / 指南」整页切换呈现；添加或编辑存储目标进入独立子页，不会因手误点到空白区域而丢失输入。
+- **内置大白话「使用指南」**：待配置时总览自动弹出引导条，顶栏「指南」随时可查——用日常白话讲清三步上手、监听防抖与定时周期的区别、四种同步模式、双向同步账本与冲突处理、以及换机恢复方法。
+- **全协议扩展与一键迁移**：内置 WebDAV、S3 兼容存储（AWS / Cloudflare R2 / MinIO / 阿里云 OSS 等）、SFTP 与本地/移动硬盘表单；支持通过 `rclone config providers` 加载数十种官方协议、调用 `rclone authorize` 浏览器一键完成 OAuth 授权，并支持直接导入现有的 `rclone.conf`。
+
+### 5. 自动触发与多模式策略
+- **三套触发协同**：
+  - **实时变更防抖监听**（默认开启，等待 `20` 秒，支持 `3 ~ 600` 秒自定义）：本地一改完文件并停手倒计时结束即自动同步，**不依赖定时周期开关**；
+  - **定时周期与到期补漏**（默认关闭，支持 `1 ~ 10080` 分钟）：用于双向主盘定期拉取远端新变动、关闭实时监听后按点备份、以及关机/断网错过周期后重开自动补齐；
+  - **启动自动同步**（支持随 `--tray` 后台开机静默执行）。
+- **单向 + 双向全覆盖**：
+  - **镜像同步（省空间）**：云端与本地保持 1:1 一致；
+  - **仅增改不删**：只上传新增与改动，本地删文件云端照留；
+  - **镜像 + 历史归档**：被覆盖或删除的旧版本移入云端加密 `history/日期时间/`，可设置按天数清理（填 `0` 永久保留）；
+  - **主盘双向同步（`rclone bisync`）**：本地账本三方对账，两边同时改同一文件时较新者保留原名、较旧者重命名附带 `conflict` 后缀并备份旧版到 `history/`；开启「自动参与全量同步」后先双向合并主盘再分发到其他单向副本盘。
+
+---
+
+## 两种发行包形态说明
+
+发布时可按需要提供两种零安装绿色目录：
+
+| 发行包版本 | 包含文件 | 特点与适用场景 |
+| :--- | :--- | :--- |
+| **便携完整版（Portable）** | `RcloneFlash.exe` + `rclone.exe` | 开箱即用，无需电脑事先配置环境变量或下载任何工具 |
+| **纯净单文件版（Pure）** | 仅 `RcloneFlash.exe`（约 4 MB） | 极简体积，自动探测同目录或 `PATH` 中的 `rclone`，也可在设置中手动指定任意版本的 `rclone` 路径（建议 `v1.67+` 以完整支持双向同步） |
+
+> 注：纯净版依赖用户自行准备 `rclone`（MIT 协议）二进制文件；若与 `rclone.exe` 一同打包分发，请一并遵守上游 `rclone` 的 MIT 许可证条款。
+
+---
+
+## 项目结构
+
+```text
+RcloneFlash/
+├── src/
+│   ├── main.rs            # 启动入口及单元测试 / 多协议 E2E 集成测试
+│   ├── lib.rs             # Tauri v2 窗口生命周期、IPC 命令、WebView2 低内存控制
+│   ├── config.rs          # 便携路径解析、配置持久化、历史日志裁剪
+│   ├── dpapi.rs           # Windows DPAPI 加密与解密封装
+│   ├── rclone.rs          # --config NUL 环境变量隔离、crypt/sync/bisync/OAuth/恢复清单
+│   ├── sync_engine.rs     # 同步互斥调度队列、启动与周期补漏定时器
+│   ├── watcher.rs         # 原生文件系统变更监听与可跳过防抖计时器
+│   ├── tray.rs            # 系统托盘图标与菜单控制
+│   └── single_instance.rs # 跨平台单实例互斥锁定与窗口唤醒管道
+├── ui/
+│   ├── index.html         # 总览 / 云端还原 / 设置 / 使用指南整页视图
+│   ├── styles.css         # 浅色 / 深色 / 跟随系统自适应样式
+│   └── app.js             # 零框架原生交互逻辑与自动保存防竞态控制
+├── icons/                 # 多尺寸窗口、PE 与系统托盘图标
+├── capabilities/          # Tauri v2 最小权限声明
+├── build.rs               # Windows 资源与清单编译脚本
+├── tauri.conf.json        # Tauri 应用配置（staticVCRuntime 与 CSP）
+└── Cargo.toml
+```
+
+---
+
+## 从源码构建
 
 ### Windows（x86_64 MSVC 静态链接）
 
-需安装 MSVC 工具链（`stable-x86_64-pc-windows-msvc`）与系统 WebView2 运行时，并将同架构 `rclone.exe` 置于项目 `binaries/rclone-x86_64-pc-windows-gnu.exe` 或系统 `PATH` 以供测试运行：
+1. 安装 Rust `stable-x86_64-pc-windows-msvc` 工具链；
+2. 准备测试/调试用的 `rclone.exe`（`>= v1.67`），放到系统 `PATH` 中，或放在 `binaries/rclone-x86_64-pc-windows-gnu.exe`（该目录已在 `.gitignore` 中排除）；
+3. 执行测试与打包构建：
 
 ```powershell
-# 运行全部单元测试与多协议端到端集成测试
+# 运行全部单元测试与真实本地 WebDAV / S3 / SFTP / Local / Bisync 端到端测试
 cargo test -- --nocapture
 
-# 构建静态单文件 Release 程序（生成 target/release/rclone-flash.exe）
+# 构建静态单文件 Release 程序（产物位于 target/release/rclone-flash.exe）
 cargo build --release
 ```
 
 ### Linux
 
-安装 WebKitGTK、系统对话框与文件监听开发库后执行 `cargo test` 与 `cargo build --release`，并将同版本 `rclone` 置于程序同级目录或系统 `PATH` 中。
+安装 WebKitGTK、系统文件对话框与 `libnotify` / X11 或 Wayland 开发依赖后运行 `cargo test` 与 `cargo build --release`，并将对应架构 `rclone` 置于可执行文件同目录或系统 `PATH` 中。
+
+---
+
+## 开源协议与致谢
+
+- 本项目采用 **[Apache License 2.0](LICENSE)** 开源协议：允许自由使用、修改与分发，同时要求保留版权声明、在修改文件中注明更改记录，且不授予商标背书许可并包含明确专利授权与保护条款。
+- 感谢 **[rclone](https://rclone.org/)**（MIT License）与 **[Tauri](https://v2.tauri.app/)**（MIT / Apache-2.0）提供的核心传输引擎与跨平台轻量运行时。
