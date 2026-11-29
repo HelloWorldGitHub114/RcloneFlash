@@ -1,4 +1,4 @@
-use crate::config::{AppConfig, CloudTarget, SyncMode, SyncRecord};
+use crate::config::{AppConfig, CloudTarget, SyncFolder, SyncMode, SyncRecord};
 use chrono::Local;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -381,7 +381,7 @@ fn load_rclone_providers_for_exe(rclone_exe: &Path) -> Result<Vec<RcloneProvider
         p.has_oauth = p.options.iter().any(|o| o.name == "token");
     }
 
-    // Filter out pure meta wrappers like crypt/chunker/compress/union/alias that wrap other remotes
+    // 包装其他远端的协议不作为直接存储目标。
     let skip: HashSet<&str> = ["crypt", "alias", "chunker", "compress", "hasher", "union"].into();
     list.retain(|p| !skip.contains(p.name.as_str()));
 
@@ -599,7 +599,7 @@ pub async fn authorize_rclone_provider_with_path(
         return Err(format!("授权失败: {}", stderr.trim()));
     }
 
-    // Extract token JSON between ---> and <---End paste
+    // 从授权输出的粘贴标记之间提取令牌。
     if let Some(start_marker) = stdout.find("--->") {
         let after = &stdout[start_marker + 4..];
         let block = if let Some(end_marker) = after.find("<---End paste") {
@@ -613,7 +613,7 @@ pub async fn authorize_rclone_provider_with_path(
         }
     }
 
-    // Fallback: look for first JSON object line
+    // 兼容只输出一行 JSON 的 rclone 版本。
     for line in stdout.lines() {
         let t = line.trim();
         if t.starts_with('{') && t.ends_with('}') {
@@ -632,6 +632,8 @@ async fn read_res_or_empty(
 
 pub struct TargetEnvSpec {
     pub envs: Vec<(String, String)>,
+    pub files_root: String,
+    pub history_root: String,
     pub live_remote: String,
     pub history_remote: String,
     pub base_remote: String,
@@ -641,7 +643,11 @@ fn build_target_envs(
     rclone_exe: &Path,
     cfg: &AppConfig,
     target: &CloudTarget,
+    remote_subdir: &str,
 ) -> Result<TargetEnvSpec, String> {
+    if SyncFolder::sanitize_subdir_segment(remote_subdir) != remote_subdir {
+        return Err("云端子目录名不合法".to_string());
+    }
     let proto = target.protocol.trim();
     if proto.is_empty() {
         return Err("存储协议不能为空".to_string());
@@ -686,20 +692,24 @@ fn build_target_envs(
             envs.push(("RCLONE_CONFIG_VAULT_PASSWORD2".into(), obs_crypt_salt));
         }
 
-        Ok(TargetEnvSpec {
-            envs,
-            live_remote: "vault:files".to_string(),
-            history_remote: "vault:history".to_string(),
-            base_remote,
-        })
-    } else {
-        Ok(TargetEnvSpec {
-            envs,
-            live_remote: format!("{base_remote}/files"),
-            history_remote: format!("{base_remote}/history"),
-            base_remote,
-        })
     }
+    let (files_root, history_root) = if cfg.crypt_enabled {
+        ("vault:files".to_string(), "vault:history".to_string())
+    } else {
+        let base = base_remote.trim_end_matches('/');
+        (format!("{base}/files"), format!("{base}/history"))
+    };
+    let with_subdir = |root: &str| {
+        if remote_subdir.is_empty() { root.to_string() } else { format!("{root}/{remote_subdir}") }
+    };
+    Ok(TargetEnvSpec {
+        envs,
+        live_remote: with_subdir(&files_root),
+        history_remote: with_subdir(&history_root),
+        files_root,
+        history_root,
+        base_remote,
+    })
 }
 
 async fn run_mkdir(
@@ -802,7 +812,7 @@ async fn ensure_target_dirs_impl(
             .map_err(|e| format!("无法创建目标本地目录 {clean}: {e}"))?;
     } else if proto == "s3" {
         if let Some(bucket) = clean.split('/').find(|s| !s.is_empty()) {
-            // Best-effort bucket creation; ignore if bucket already exists or restricted IAM disallows CreateBucket
+            // 桶可能已存在，已有桶的读写权限也可能不包含建桶权限。
             match run_mkdir(
                 rclone_exe,
                 &spec.envs,
@@ -832,21 +842,14 @@ async fn ensure_target_dirs_impl(
         }
     }
 
-    run_mkdir(
-        rclone_exe,
-        &spec.envs,
-        &spec.live_remote,
-        ctrl.as_mut().map(|(jc, rx)| (*jc, &mut **rx)),
-    )
-    .await?;
-    if need_history {
-        run_mkdir(
-            rclone_exe,
-            &spec.envs,
-            &spec.history_remote,
-            ctrl.as_mut().map(|(jc, rx)| (*jc, &mut **rx)),
-        )
-        .await?;
+    // WebDAV 要求先建父目录，再建子目录。
+    for (root, child) in [(&spec.files_root, &spec.live_remote), (&spec.history_root, &spec.history_remote)]
+        .into_iter().take(if need_history { 2 } else { 1 })
+    {
+        run_mkdir(rclone_exe, &spec.envs, root, ctrl.as_mut().map(|(jc, rx)| (*jc, &mut **rx))).await?;
+        if root != child {
+            run_mkdir(rclone_exe, &spec.envs, child, ctrl.as_mut().map(|(jc, rx)| (*jc, &mut **rx))).await?;
+        }
     }
     Ok(())
 }
@@ -903,7 +906,7 @@ pub async fn test_target_connection(cfg: &AppConfig, target: &CloudTarget) -> Te
         }
     };
 
-    let spec = match build_target_envs(&rclone_exe, cfg, target) {
+    let spec = match build_target_envs(&rclone_exe, cfg, target, "") {
         Ok(s) => s,
         Err(e) => {
             return TestConnectionResult {
@@ -1013,8 +1016,17 @@ fn make_error_record(
     }
 }
 
+fn sync_target_name(cfg: &AppConfig, folder: &SyncFolder, target: &CloudTarget) -> String {
+    if cfg.folders.len() > 1 {
+        format!("{} → {}", folder.name, target.name)
+    } else {
+        target.name.clone()
+    }
+}
+
 pub async fn run_sync_with_progress<F>(
     cfg: &AppConfig,
+    folder: &SyncFolder,
     target: &CloudTarget,
     trigger: &str,
     job_ctrl: Arc<ActiveJobControl>,
@@ -1027,17 +1039,32 @@ where
     let timestamp = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
     let mode_label = target.sync_mode.label().to_string();
     let id = Local::now().format("%Y%m%d%H%M%S%3f").to_string();
+    let target_name = sync_target_name(cfg, folder, target);
+    let subdir = folder.sanitized_remote_subdir();
 
-    if !Path::new(cfg.local_dir.trim()).is_dir() {
+    if subdir.is_empty() {
         return make_error_record(
             id,
             timestamp,
-            &target.name,
+            &target_name,
+            trigger,
+            &mode_label,
+            started.elapsed().as_millis() as u64,
+            "云端子目录名不能为空，请编辑该文件夹并设置云端子目录".to_string(),
+            None,
+        );
+    }
+
+    if !Path::new(folder.local_dir.trim()).is_dir() {
+        return make_error_record(
+            id,
+            timestamp,
+            &target_name,
             trigger,
             &mode_label,
             started.elapsed().as_millis() as u64,
             "本地同步文件夹不存在，请检查路径设置".to_string(),
-            Some(format!("路径无效: {}", cfg.local_dir)),
+            Some(format!("路径无效: {}", folder.local_dir)),
         );
     }
 
@@ -1047,7 +1074,7 @@ where
             return make_error_record(
                 id,
                 timestamp,
-                &target.name,
+                &target_name,
                 trigger,
                 &mode_label,
                 started.elapsed().as_millis() as u64,
@@ -1057,13 +1084,13 @@ where
         }
     };
 
-    let spec = match build_target_envs(&rclone_exe, cfg, target) {
+    let spec = match build_target_envs(&rclone_exe, cfg, target, &subdir) {
         Ok(s) => s,
         Err(e) => {
             return make_error_record(
                 id,
                 timestamp,
-                &target.name,
+                &target_name,
                 trigger,
                 &mode_label,
                 started.elapsed().as_millis() as u64,
@@ -1075,7 +1102,7 @@ where
 
     on_progress(SyncProgressEvent {
         phase: "preparing".to_string(),
-        target_name: target.name.clone(),
+        target_name: target_name.clone(),
         trigger: trigger.to_string(),
         current_file: format!("正在连接 [{}] 并校验远端目录...", target.name),
         bytes: 0,
@@ -1107,7 +1134,7 @@ where
             return make_cancelled_record(
                 id,
                 timestamp,
-                &target.name,
+                &target_name,
                 trigger,
                 &mode_label,
                 started.elapsed().as_millis() as u64,
@@ -1116,7 +1143,7 @@ where
         return make_error_record(
             id,
             timestamp,
-            &target.name,
+            &target_name,
             trigger,
             &mode_label,
             started.elapsed().as_millis() as u64,
@@ -1125,26 +1152,13 @@ where
         );
     }
 
-    let mut args = vec!["--config".to_string(), NULL_CONFIG.to_string()];
-    match target.sync_mode {
-        SyncMode::Copy => {
-            args.push("copy".to_string());
-            args.push(cfg.local_dir.trim().to_string());
-            args.push(spec.live_remote.clone());
-        }
-        SyncMode::SyncArchive => {
-            let stamp = Local::now().format("%Y-%m-%d_%H%M%S").to_string();
-            args.push("sync".to_string());
-            args.push(cfg.local_dir.trim().to_string());
-            args.push(spec.live_remote.clone());
-            args.push("--backup-dir".to_string());
-            args.push(format!("{}/{stamp}", spec.history_remote));
-        }
-        SyncMode::SyncMirror => {
-            args.push("sync".to_string());
-            args.push(cfg.local_dir.trim().to_string());
-            args.push(spec.live_remote.clone());
-        }
+    let command = if target.sync_mode == SyncMode::Copy { "copy" } else { "sync" };
+    let mut args = vec!["--config".to_string(), NULL_CONFIG.to_string(), command.to_string(),
+        folder.local_dir.trim().to_string(), spec.live_remote.clone()];
+    if target.sync_mode == SyncMode::SyncArchive {
+        let stamp = Local::now().format("%Y-%m-%d_%H%M%S");
+        args.push("--backup-dir".to_string());
+        args.push(format!("{}/{stamp}", spec.history_remote));
     }
 
     args.extend(common_transfer_flags());
@@ -1153,7 +1167,7 @@ where
         &rclone_exe,
         &spec.envs,
         &args,
-        &target.name,
+        &target_name,
         trigger,
         &mode_label,
         false,
@@ -1254,12 +1268,13 @@ pub async fn cleanup_target_history_with_age(
     min_age_spec: &str,
 ) -> Result<(), String> {
     let rclone_exe = find_rclone_exe_with_override(&cfg.rclone_path)?;
-    let spec = build_target_envs(&rclone_exe, cfg, target)?;
+    let spec = build_target_envs(&rclone_exe, cfg, target, "")?;
     cleanup_expired_archive(&rclone_exe, &spec.envs, &spec.history_remote, min_age_spec).await
 }
 
 pub async fn run_bisync_with_progress<F>(
     cfg: &AppConfig,
+    folder: &SyncFolder,
     target: &CloudTarget,
     data_dir: &Path,
     trigger: &str,
@@ -1273,12 +1288,27 @@ where
     let timestamp = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
     let mode_label = "主盘双向同步".to_string();
     let id = Local::now().format("%Y%m%d%H%M%S%3f").to_string();
+    let target_name = sync_target_name(cfg, folder, target);
+    let subdir = folder.sanitized_remote_subdir();
 
-    if !Path::new(cfg.local_dir.trim()).is_dir() {
+    if subdir.is_empty() {
         return make_error_record(
             id,
             timestamp,
-            &target.name,
+            &target_name,
+            trigger,
+            &mode_label,
+            started.elapsed().as_millis() as u64,
+            "云端子目录名不能为空，请编辑该文件夹并设置云端子目录".to_string(),
+            None,
+        );
+    }
+
+    if !Path::new(folder.local_dir.trim()).is_dir() {
+        return make_error_record(
+            id,
+            timestamp,
+            &target_name,
             trigger,
             &mode_label,
             started.elapsed().as_millis() as u64,
@@ -1293,7 +1323,7 @@ where
             return make_error_record(
                 id,
                 timestamp,
-                &target.name,
+                &target_name,
                 trigger,
                 &mode_label,
                 0,
@@ -1303,13 +1333,13 @@ where
         }
     };
 
-    let spec = match build_target_envs(&rclone_exe, cfg, target) {
+    let spec = match build_target_envs(&rclone_exe, cfg, target, &subdir) {
         Ok(s) => s,
         Err(e) => {
             return make_error_record(
                 id,
                 timestamp,
-                &target.name,
+                &target_name,
                 trigger,
                 &mode_label,
                 0,
@@ -1321,7 +1351,7 @@ where
 
     on_progress(SyncProgressEvent {
         phase: "preparing".to_string(),
-        target_name: target.name.clone(),
+        target_name: target_name.clone(),
         trigger: trigger.to_string(),
         current_file: format!("正在与主盘 [{}] 双向比对差异...", target.name),
         bytes: 0,
@@ -1353,7 +1383,7 @@ where
             return make_cancelled_record(
                 id,
                 timestamp,
-                &target.name,
+                &target_name,
                 trigger,
                 &mode_label,
                 started.elapsed().as_millis() as u64,
@@ -1362,7 +1392,7 @@ where
         return make_error_record(
             id,
             timestamp,
-            &target.name,
+            &target_name,
             trigger,
             &mode_label,
             started.elapsed().as_millis() as u64,
@@ -1371,13 +1401,13 @@ where
         );
     }
 
-    let bisync_workdir = data_dir.join("bisync").join(&target.id);
+    let bisync_workdir = data_dir.join("bisync").join(format!("{}_{}", target.id, folder.id));
     if let Err(e) = std::fs::create_dir_all(&bisync_workdir) {
         job_ctrl.clear().await;
         return make_error_record(
             id,
             timestamp,
-            &target.name,
+            &target_name,
             trigger,
             &mode_label,
             started.elapsed().as_millis() as u64,
@@ -1387,11 +1417,12 @@ where
     }
 
     let pair_key = format!(
-        "{}|{}|{}|{}",
-        cfg.local_dir.trim(),
+        "{}|{}|{}|{}|{}",
+        folder.local_dir.trim(),
         target.protocol.trim(),
         target.sanitized_remote_dir(),
-        cfg.crypt_enabled
+        cfg.crypt_enabled,
+        subdir
     );
     let pair_key_path = bisync_workdir.join(".pair_key");
     let prev_key = std::fs::read_to_string(&pair_key_path).unwrap_or_default();
@@ -1426,7 +1457,7 @@ where
         "--config".to_string(),
         NULL_CONFIG.to_string(),
         "bisync".to_string(),
-        cfg.local_dir.trim().to_string(),
+        folder.local_dir.trim().to_string(),
         spec.live_remote.clone(),
         "--workdir".to_string(),
         bisync_workdir.to_string_lossy().to_string(),
@@ -1452,7 +1483,7 @@ where
         &rclone_exe,
         &spec.envs,
         &args,
-        &target.name,
+        &target_name,
         trigger,
         &mode_label,
         false,
@@ -1493,9 +1524,10 @@ where
 pub async fn list_remote_files(
     cfg: &AppConfig,
     target: &CloudTarget,
+    remote_subdir: &str,
 ) -> Result<Vec<RemoteFileItem>, String> {
     let rclone_exe = find_rclone_exe_with_override(&cfg.rclone_path)?;
-    let spec = build_target_envs(&rclone_exe, cfg, target)?;
+    let spec = build_target_envs(&rclone_exe, cfg, target, remote_subdir)?;
 
     ensure_target_dirs(&rclone_exe, &spec, target, false).await?;
 
@@ -1560,6 +1592,7 @@ pub async fn list_remote_files(
 pub async fn restore_from_remote_with_progress<F>(
     cfg: &AppConfig,
     target: &CloudTarget,
+    remote_subdir: &str,
     target_dir: &str,
     job_ctrl: Arc<ActiveJobControl>,
     on_progress: F,
@@ -1600,7 +1633,7 @@ where
         }
     };
 
-    let spec = match build_target_envs(&rclone_exe, cfg, target) {
+    let spec = match build_target_envs(&rclone_exe, cfg, target, remote_subdir) {
         Ok(s) => s,
         Err(e) => {
             return make_error_record(

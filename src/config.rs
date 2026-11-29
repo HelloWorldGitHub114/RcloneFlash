@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -16,11 +16,11 @@ const HISTORY_FILENAME: &str = "history.json";
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum SyncMode {
-    /// Upload new and updated files without deleting remote files.
+    /// 仅上传新增和修改的文件。
     Copy,
-    /// Mirror local directory while moving deleted/replaced remote files into a timestamped archive.
+    /// 镜像同步，并按时间归档被替换或删除的文件。
     SyncArchive,
-    /// Strict mirror matching local directory (deletes remote files missing locally).
+    /// 云端严格跟随本地目录。
     SyncMirror,
 }
 
@@ -169,10 +169,68 @@ impl CloudTarget {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct SyncFolder {
+    pub id: String,
+    pub name: String,
+    pub local_dir: String,
+    pub remote_subdir: String,
+    pub enabled: bool,
+    pub target_ids: Vec<String>,
+}
+
+impl Default for SyncFolder {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            local_dir: String::new(),
+            remote_subdir: String::new(),
+            enabled: true,
+            target_ids: Vec::new(),
+        }
+    }
+}
+
+impl SyncFolder {
+    pub fn is_valid(&self) -> bool {
+        Path::new(self.local_dir.trim()).is_absolute() && !self.sanitized_remote_subdir().is_empty()
+    }
+
+    pub fn matches_target(&self, target_id: &str) -> bool {
+        self.target_ids.is_empty() || self.target_ids.iter().any(|id| id == target_id)
+    }
+
+    pub fn sanitize_subdir_segment(raw: &str) -> String {
+        let cleaned: String = raw
+            .chars()
+            .filter(|&ch| !ch.is_control() && !"/\\:*?\"<>|".contains(ch))
+            .collect();
+        let cleaned = cleaned.replace("..", "").trim_matches(['.', ' ']).to_string();
+        let stem = cleaned.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+        if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+            || (stem.starts_with("COM") || stem.starts_with("LPT"))
+                && matches!(stem.get(3..), Some("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"))
+        {
+            return format!("_{cleaned}");
+        }
+        cleaned
+    }
+
+    pub fn sanitized_remote_subdir(&self) -> String {
+        Self::sanitize_subdir_segment(&self.remote_subdir)
+    }
+}
+
+fn local_folder_name(local_dir: &str) -> &str {
+    local_dir.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or("").trim()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
-    pub local_dir: String,
+    pub folders: Vec<SyncFolder>,
     pub rclone_path: String,
     pub crypt_enabled: bool,
     pub crypt_password: String,
@@ -196,7 +254,7 @@ pub struct AppConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
-            local_dir: String::new(),
+            folders: Vec::new(),
             rclone_path: String::new(),
             crypt_enabled: true,
             crypt_password: String::new(),
@@ -226,16 +284,16 @@ impl AppConfig {
     }
 
     pub fn is_ready(&self) -> bool {
-        if self.local_dir.trim().is_empty() {
-            return false;
-        }
         if self.crypt_enabled && self.crypt_password.is_empty() {
             return false;
         }
-        let has_enabled_target = self.targets.iter().any(|t| t.enabled && t.is_valid());
-        let has_valid_bisync =
-            self.bisync_enabled && self.bisync_target().is_some_and(|t| t.is_valid());
-        has_enabled_target || has_valid_bisync
+        self.folders.iter().any(|folder| {
+            folder.enabled
+                && folder.is_valid()
+                && self.targets.iter().any(|target| {
+                    target.enabled && target.is_valid() && folder.matches_target(&target.id)
+                })
+        })
     }
 
     pub fn clamped_debounce_seconds(&self) -> u64 {
@@ -305,8 +363,7 @@ impl Default for SyncRecord {
     }
 }
 
-/// Resolves the portable application data directory beside the executable (or project root in dev)
-/// to avoid writing user config onto the system drive.
+/// 优先把配置放在程序旁边，开发时放在项目目录。
 pub fn resolve_data_dir() -> PathBuf {
     if let Ok(exe_path) = std::env::current_exe() {
         if let Some(exe_dir) = exe_path.parent() {
@@ -381,13 +438,9 @@ pub fn load_config(data_dir: &Path) -> Result<AppConfig, String> {
     #[cfg(not(windows))]
     let plaintext = raw;
 
-    let mut cfg: AppConfig =
+    let cfg: AppConfig =
         serde_json::from_slice(&plaintext).map_err(|e| format!("解析配置内容失败: {e}"))?;
-    cfg.debounce_seconds = cfg.clamped_debounce_seconds();
-    cfg.sync_interval_minutes = cfg.clamped_sync_interval_minutes();
-    cfg.max_history_records = cfg.clamped_max_history();
-    cfg.archive_retention_days = cfg.clamped_retention_days();
-    Ok(cfg)
+    Ok(normalize_config(cfg))
 }
 
 pub fn normalize_config(mut normalized: AppConfig) -> AppConfig {
@@ -395,7 +448,6 @@ pub fn normalize_config(mut normalized: AppConfig) -> AppConfig {
     normalized.sync_interval_minutes = normalized.clamped_sync_interval_minutes();
     normalized.max_history_records = normalized.clamped_max_history();
     normalized.archive_retention_days = normalized.clamped_retention_days();
-    normalized.local_dir = normalized.local_dir.trim().to_string();
     normalized.rclone_path = normalized.rclone_path.trim().to_string();
     for t in &mut normalized.targets {
         t.name = t.name.trim().to_string();
@@ -412,6 +464,75 @@ pub fn normalize_config(mut normalized: AppConfig) -> AppConfig {
         }
     } else {
         normalized.bisync_enabled = false;
+    }
+
+    let target_ids: BTreeSet<_> = normalized.targets.iter().map(|target| target.id.as_str()).collect();
+    let mut folder_ids = BTreeSet::new();
+    for folder in &mut normalized.folders {
+        folder.id = folder.id.trim().chars().filter(|ch| ch.is_ascii_alphanumeric() || *ch == '-' || *ch == '_').collect();
+        if !folder.id.is_empty() && !folder_ids.insert(folder.id.to_ascii_lowercase()) {
+            folder.id.clear();
+        }
+    }
+    let mut next_id = 1;
+    for folder in &mut normalized.folders {
+        if folder.id.is_empty() {
+            loop {
+                let id = format!("folder_{next_id}");
+                next_id += 1;
+                if folder_ids.insert(id.clone()) {
+                    folder.id = id;
+                    break;
+                }
+            }
+        }
+        folder.local_dir = folder.local_dir.trim().to_string();
+        folder.name = folder.name.trim().to_string();
+        folder.remote_subdir = folder.sanitized_remote_subdir();
+        let local_name = local_folder_name(&folder.local_dir);
+        if folder.name.is_empty() {
+            folder.name = if !folder.remote_subdir.is_empty() {
+                folder.remote_subdir.clone()
+            } else if !local_name.is_empty() {
+                local_name.to_string()
+            } else {
+                folder.id.clone()
+            };
+        }
+        let restricted = !folder.target_ids.is_empty();
+        let mut seen_targets = BTreeSet::new();
+        folder.target_ids.retain_mut(|id| {
+            *id = id.trim().to_string();
+            target_ids.contains(id.as_str()) && seen_targets.insert(id.clone())
+        });
+        if restricted && folder.target_ids.is_empty() {
+            // 指定目标全部失效时暂停，避免意外改成向所有目标写入。
+            folder.enabled = false;
+        }
+    }
+
+    // 优先保留已填写的子目录，再为留空或重名的目录分配唯一名称。
+    let reserved: BTreeSet<_> = normalized.folders.iter().filter(|folder| !folder.remote_subdir.is_empty())
+        .map(|folder| folder.remote_subdir.to_lowercase()).collect();
+    let mut used = BTreeSet::new();
+    for folder in &mut normalized.folders {
+        if !folder.remote_subdir.is_empty() && used.insert(folder.remote_subdir.to_lowercase()) {
+            continue;
+        }
+        let base = if folder.remote_subdir.is_empty() {
+            [folder.name.as_str(), local_folder_name(&folder.local_dir), folder.id.as_str()]
+                .into_iter().map(SyncFolder::sanitize_subdir_segment).find(|part| !part.is_empty())
+                .unwrap_or_else(|| folder.id.clone())
+        } else {
+            folder.remote_subdir.clone()
+        };
+        let mut candidate = base.clone();
+        let mut suffix = 2;
+        while reserved.contains(&candidate.to_lowercase()) || !used.insert(candidate.to_lowercase()) {
+            candidate = format!("{base}-{suffix}");
+            suffix += 1;
+        }
+        folder.remote_subdir = candidate;
     }
     normalized
 }
@@ -697,7 +818,7 @@ fn fill_os_random(buf: &mut [u8]) {
         }
     }
 
-    // Portable deterministic fallback only if OS CSPRNG was unavailable
+    // 只在无法使用系统随机源时走后备路径。
     let mut seed = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos() as u64)
@@ -736,9 +857,16 @@ pub fn build_recovery_guide_text(cfg: &AppConfig) -> String {
             }
         ),
         String::new(),
-        "已配置存储目标:".to_string(),
+        "已配置同步文件夹:".to_string(),
     ];
 
+    for folder in &cfg.folders {
+        let subdir = folder.sanitized_remote_subdir();
+        let status = if folder.enabled { "启用" } else { "停用" };
+        lines.push(format!("{} [{status}]：{} → files/{subdir}", folder.name, folder.local_dir));
+    }
+    lines.push(String::new());
+    lines.push("已配置存储目标:".to_string());
     for (idx, t) in cfg.targets.iter().enumerate() {
         lines.push(format!("--- 目标 {}: {} [{}] ---", idx + 1, t.name, t.protocol));
         lines.push(format!("远端路径: {}", t.remote_dir));
@@ -753,6 +881,6 @@ pub fn build_recovery_guide_text(cfg: &AppConfig) -> String {
     lines.push("使用标准 rclone CLI 恢复方法:".to_string());
     lines.push("1. 运行 rclone config 创建对应协议远端（如 webdav / s3 / sftp / onedrive 等）；".to_string());
     lines.push("2. 若已开启端到端加密，再创建一个 crypt 远端，remote 指向 <目标远端>:<远端路径>，并设置 filename_encryption=standard、directory_name_encryption=true 以及上述 password 与 password2；".to_string());
-    lines.push("3. 执行 rclone copy <crypt名称>:files <本地恢复路径> 即可还原当前全部文件（history 子目录内为历史归档版本）。".to_string());
+    lines.push("3. 加密时执行 rclone copy <crypt名称>:files/<子目录> <本地恢复路径>；未加密时源路径为 <目标远端>:<远端路径>/files/<子目录>。要还原全部目录，直接使用 files；历史版本在同级 history/<子目录> 下。".to_string());
     lines.join("\n")
 }

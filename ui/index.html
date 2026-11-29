@@ -8,7 +8,7 @@
 </head>
 <body>
   <div class="app-shell">
-    <!-- Top Bar -->
+    <!-- 顶栏 -->
     <header class="topbar">
       <div class="brand">
         <div class="brand-logo" aria-hidden="true">
@@ -39,44 +39,46 @@
       </div>
     </header>
 
-    <!-- Toast Banner -->
+    <!-- 操作提示 -->
     <div id="toast-banner" class="toast hidden">
       <span id="toast-text"></span>
       <button id="btn-toast-close" class="btn-icon" type="button" aria-label="关闭提示">×</button>
     </div>
 
-    <!-- Main Dashboard -->
+    <!-- 总览 -->
     <main id="view-dashboard" class="main-content">
-      <!-- Overview Card -->
+      <!-- 同步状态和文件夹 -->
       <section class="card overview-card">
         <div class="overview-top">
-          <div class="folder-info">
-            <div class="label-sm">本地同步文件夹</div>
-            <div id="dash-local-dir" class="folder-path">未配置本地同步文件夹</div>
+          <div class="folder-info folder-heading">
+            <h3>同步文件夹</h3>
+            <span id="folders-count" class="badge badge-muted">0</span>
           </div>
           <div class="overview-btns">
-            <button id="btn-open-folder" class="btn btn-secondary btn-sm" type="button">打开目录</button>
+            <button id="btn-dash-add-folder" class="btn btn-secondary btn-sm" type="button">+ 添加文件夹</button>
           </div>
         </div>
+        <div id="folders-container" class="mini-list folder-list"></div>
 
         <div class="pill-strip" id="overview-pills">
           <span id="pill-crypt" class="meta-pill">端到端加密：开启</span>
           <span id="pill-watch" class="meta-pill">变更监听：待命</span>
+          <span id="pill-watch-error" class="meta-pill warn hidden"></span>
           <span id="pill-periodic" class="meta-pill">定时周期：关闭</span>
           <span id="pill-rclone" class="meta-pill">内核检测中...</span>
           <button id="btn-skip-debounce" class="btn btn-ghost btn-xs hidden" type="button">跳过等待立即同步</button>
         </div>
 
-        <!-- First-time Onboarding Hint (auto-hides once ready) -->
+        <!-- 配置完成后隐藏入门提示 -->
         <div id="onboarding-hint" class="onboarding-hint hidden">
-          <span>新手向导：还需完成 选文件夹、配置加密密码、添加存储目标，即可自动同步。</span>
+          <span>先添加要备份的本地文件夹和存储目标；开启加密时还需要设置加密密码。</span>
           <div class="onboarding-actions">
             <button id="btn-onboarding-guide" class="btn btn-secondary btn-xs" type="button">1 分钟看懂使用指南</button>
-            <button id="btn-onboarding-setup" class="btn btn-primary btn-xs" type="button">去设置目录与密码</button>
+            <button id="btn-onboarding-setup" class="btn btn-primary btn-xs" type="button">去设置</button>
           </div>
         </div>
 
-        <!-- Bisync Bar -->
+        <!-- 双向主盘 -->
         <div id="bisync-bar" class="bisync-bar hidden" title="双向同步基于上次对账快照互相同步较新改动：单端新增/删改会反映到另一端，两端同时修改同一文件时较新端保留原名、较旧端重命名带 conflict 后缀并归档旧版到远端 history">
           <div class="bisync-left">
             <label class="switch-inline" title="最多指定 1 个存储目标作为双向同步主盘（使用 rclone bisync）">
@@ -92,7 +94,7 @@
           <button id="btn-run-bisync" class="btn btn-secondary btn-sm" type="button">立即双向同步</button>
         </div>
 
-        <!-- Live Progress Box -->
+        <!-- 实时进度 -->
         <div id="progress-box" class="progress-box hidden">
           <div class="progress-head">
             <span id="prog-title" class="prog-title">正在同步...</span>
@@ -108,7 +110,7 @@
         </div>
       </section>
 
-      <!-- Storage Targets Section -->
+      <!-- 存储目标 -->
       <section class="section">
         <div class="section-head">
           <h2>存储目标 <span id="targets-count" class="count-chip">0</span></h2>
@@ -120,7 +122,7 @@
         <div id="targets-container" class="targets-grid"></div>
       </section>
 
-      <!-- History Section -->
+      <!-- 同步历史 -->
       <section class="section">
         <div class="section-head">
           <h2>同步历史 <span id="history-count" class="count-chip">0</span></h2>
@@ -132,7 +134,7 @@
       </section>
     </main>
 
-    <!-- Settings View -->
+    <!-- 设置 -->
     <section id="view-settings" class="page-panel card hidden" aria-label="应用设置">
       <div class="page-head">
         <div class="page-head-left">
@@ -150,16 +152,13 @@
       <div class="page-body">
         <div id="settings-error-box" class="alert alert-danger hidden"></div>
 
-        <!-- 1. Folder & Startup -->
+        <!-- 同步目录与启动 -->
         <div class="setting-group">
-          <div class="group-title">本地目录与启动</div>
-          <div class="field">
-            <label for="set-local-dir">本地同步文件夹</label>
-            <div class="input-row">
-              <input id="set-local-dir" type="text" placeholder="选择需要同步的本地文件夹" />
-              <button id="btn-browse-local" class="btn btn-secondary btn-sm" type="button">选择</button>
-            </div>
+          <div class="folder-heading folder-settings-heading">
+            <div class="group-title">同步目录与启动</div>
+            <button id="btn-set-add-folder" class="btn btn-secondary btn-xs" type="button">+ 添加文件夹</button>
           </div>
+          <div id="set-folders-list" class="mini-list folder-list"></div>
 
           <label class="toggle-row">
             <div>
@@ -184,7 +183,7 @@
           </label>
         </div>
 
-        <!-- 2. Watch, Schedule & Retention -->
+        <!-- 监听、调度与历史保留 -->
         <div class="setting-group">
           <div class="group-title">监听、定时与归档</div>
 
@@ -217,7 +216,7 @@
           <div class="muted text-xs">定时周期与监听相互独立：用于关闭监听时按时备份、双向主盘定期拉取远端改动，以及软件重启后自动补漏过期周期。</div>
         </div>
 
-        <!-- 3. Encryption -->
+        <!-- 加密 -->
         <div class="setting-group">
           <div class="group-title-row">
             <div class="group-title">端到端加密 (crypt)</div>
@@ -253,7 +252,7 @@
           </div>
         </div>
 
-        <!-- 4. Targets Management -->
+        <!-- 目标管理 -->
         <div class="setting-group">
           <div class="group-title-row">
             <div class="group-title">存储目标管理</div>
@@ -266,7 +265,7 @@
           <div id="set-targets-list" class="mini-list"></div>
         </div>
 
-        <!-- 5. Performance & Rclone Core -->
+        <!-- 性能与同步内核 -->
         <div class="setting-group">
           <div class="group-title">性能与 Rclone 内核</div>
 
@@ -303,7 +302,48 @@
       </div>
     </section>
 
-    <!-- Target Editor View -->
+    <section id="view-folder" class="page-panel card hidden" aria-label="同步文件夹配置">
+      <div class="page-head">
+        <div class="page-head-left">
+          <button id="btn-folder-back" class="btn btn-secondary btn-sm" type="button">← 返回总览</button>
+          <h3 id="folder-editor-title">添加文件夹</h3>
+        </div>
+      </div>
+      <div class="page-body">
+        <div id="folder-error" class="alert alert-danger hidden" role="alert"></div>
+        <div class="field">
+          <label for="fld-name">备注名称</label>
+          <input id="fld-name" type="text" placeholder="可选，仅用于软件列表和日志显示；留空默认使用下方云端文件夹名" />
+        </div>
+        <div class="field">
+          <label for="fld-local-dir">本地文件夹路径</label>
+          <div class="input-row">
+            <input id="fld-local-dir" type="text" placeholder="选择或输入绝对路径" />
+            <button id="btn-fld-browse" class="btn btn-secondary btn-sm" type="button">选择</button>
+          </div>
+        </div>
+        <div class="field">
+          <label for="fld-remote-subdir">云端文件夹名映射</label>
+          <input id="fld-remote-subdir" type="text" placeholder="例如：重要备份、AppA，仅支持单层目录名" />
+          <div id="fld-remote-preview" class="muted text-xs"></div>
+          <div class="muted text-xs">更换云端文件夹名后，原位置的已有备份不会自动移动。</div>
+        </div>
+        <fieldset class="folder-target-scope">
+          <legend>同步目标范围</legend>
+          <label class="switch-inline"><input id="fld-target-all" name="folder-target" type="radio" /> 同步到全部已启用目标（默认）</label>
+          <label class="switch-inline"><input id="fld-target-selected" name="folder-target" type="radio" /> 仅同步到指定目标</label>
+          <div id="fld-target-list" class="folder-target-options hidden"></div>
+        </fieldset>
+      </div>
+      <div class="page-footer">
+        <div class="footer-right">
+          <button id="btn-folder-cancel" class="btn btn-ghost btn-sm" type="button">取消</button>
+          <button id="btn-fld-save" class="btn btn-primary btn-sm" type="button">保存文件夹</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 存储目标编辑页 -->
     <section id="view-target" class="page-panel card hidden" aria-label="存储目标配置">
       <div class="page-head">
         <div class="page-head-left">
@@ -354,7 +394,7 @@
           <div id="tgt-provider-desc" class="muted text-xs"></div>
         </div>
 
-        <!-- OAuth helper -->
+        <!-- 网盘授权 -->
         <div id="tgt-oauth-box" class="oauth-box hidden">
           <div>
             <div class="toggle-title">支持浏览器 OAuth 一键授权</div>
@@ -390,7 +430,7 @@
       </div>
     </section>
 
-    <!-- Cloud Restore View -->
+    <!-- 云端还原 -->
     <section id="view-restore" class="page-panel card hidden" aria-label="云端快照查看与还原">
       <div class="page-head">
         <div class="page-head-left">
@@ -404,7 +444,8 @@
 
       <div class="page-body">
         <div class="restore-toolbar">
-          <select id="restore-target-select"></select>
+          <select id="restore-target-select" aria-label="存储目标"></select>
+          <select id="restore-folder-select" aria-label="云端子目录"></select>
           <input id="restore-search" type="text" placeholder="搜索文件名或路径..." />
           <button id="btn-restore-refresh" class="btn btn-secondary btn-sm" type="button">刷新清单</button>
         </div>
@@ -422,7 +463,7 @@
       </div>
     </section>
 
-    <!-- User Guide View -->
+    <!-- 使用指南 -->
     <section id="view-guide" class="page-panel card hidden" aria-label="使用指南">
       <div class="page-head">
         <div class="page-head-left">
@@ -435,14 +476,14 @@
       </div>
 
       <div class="page-body">
-        <!-- Step-by-step quick start -->
+        <!-- 快速上手 -->
         <div class="setting-group">
           <div class="group-title">一、三步开始第一次自动加密同步</div>
           <div class="guide-steps">
             <div class="guide-step-card">
               <span class="guide-step-badge">第 1 步</span>
-              <div class="guide-item-title">选本地同步文件夹</div>
-              <div class="guide-item-desc">去顶栏「设置」里选择要备份的文件夹。本地目录始终保留普通明文，任意软件照常打开编辑；目录里的全部文件都会同步，不设默认过滤规则。</div>
+              <div class="guide-item-title">添加要备份的本地文件夹</div>
+              <div class="guide-item-desc">在「总览」或「设置」点击「添加文件夹」，可分别添加笔记、应用数据等分散的目录。每个文件夹会备份到云端独立的 <code>files/子目录</code>，共用网盘账号与加密密码；也可以为每个文件夹单独指定目标。本地文件仍可照常打开。</div>
             </div>
             <div class="guide-step-card">
               <span class="guide-step-badge">第 2 步</span>
@@ -461,13 +502,13 @@
           </div>
         </div>
 
-        <!-- Auto trigger mechanism -->
+        <!-- 自动同步触发方式 -->
         <div class="setting-group">
           <div class="group-title">二、什么时候会自动同步？（为什么定时关了改文件还是会传）</div>
           <div class="guide-qa-list">
             <div class="guide-qa-item">
               <div class="guide-item-title">1. 文件变更监听 + 防抖等待（默认开启，等待 20 秒）</div>
-              <div class="guide-item-desc">只要软件在运行（打开窗口或缩进右下角托盘），一旦检测到本地文件夹发生新增、修改或删除，就会开始倒计时；连续保存多个文件时会自动重置计时，停手等够秒数后立刻自动同步。<strong>这项功能不依赖「定时周期」开关</strong>，想停用只需在设置里关闭「文件变更自动监听同步」。</div>
+              <div class="guide-item-desc">只要软件仍在运行，文件新增、修改或删除就会启动倒计时。连续保存会重置倒计时，倒计时结束后只同步发生变化的文件夹。<strong>这项功能不依赖「定时周期」开关</strong>，可在设置里单独关闭。</div>
             </div>
             <div class="guide-qa-item">
               <div class="guide-item-title">2. 定时周期（默认 0 分钟关闭）的作用</div>
@@ -480,7 +521,7 @@
           </div>
         </div>
 
-        <!-- Sync strategies & bisync -->
+        <!-- 同步策略与双向同步 -->
         <div class="setting-group">
           <div class="group-title">三、单向备份与「主盘双向同步」分别怎么工作？</div>
           <div class="guide-qa-list">
@@ -489,7 +530,7 @@
               <div class="guide-item-desc">
                 <strong>镜像同步（省空间）：</strong>保持云端与本地完全一致；本地删掉或改掉的文件，云端也会跟着删掉或覆盖。<br />
                 <strong>仅增改不删：</strong>只把本地新增和修改过的文件传到云端，本地删除的文件云端会继续留着。<br />
-                <strong>镜像 + 历史归档：</strong>云端主目录同步最新版本，被覆盖的旧版本或本地删除的文件会自动移进远端加密 <code>history/日期时间/</code> 目录，按设定天数定期清理（填 0 永久保存）。
+                <strong>镜像 + 历史归档：</strong>被覆盖或删除的旧文件会移进各自的 <code>history/子目录/日期时间/</code>。按设定天数清理，填 0 永久保存。
               </div>
             </div>
             <div class="guide-qa-item">
@@ -506,7 +547,7 @@
           </div>
         </div>
 
-        <!-- FAQ -->
+        <!-- 常见问题 -->
         <div class="setting-group">
           <div class="group-title">四、常见疑问与实用小技巧</div>
           <div class="guide-qa-list">
@@ -516,7 +557,7 @@
             </div>
             <div class="guide-qa-item">
               <div class="guide-item-title">换新电脑或重装系统后怎么恢复云端加密文件？</div>
-              <div class="guide-item-desc">在「设置」中填入同一套加密主密码与盐值（可提前点击「复制恢复指南」保存离线凭据），添加原网盘目标并点击顶栏「云端还原」，软件会自动解密列出远端 <code>files</code> 目录内的全部当前文件，选一个空白文件夹即可完整下载还原。如果之前用了「镜像 + 历史归档」，也可参照恢复指南用命令行读取 <code>history</code> 目录中的旧版本。</div>
+              <div class="guide-item-desc">在「设置」填回原加密主密码和盐值，添加原网盘目标，然后打开「云端还原」。选「全部目录」可下载云端 <code>files</code> 中的全部文件，也可选一个子目录单独解密下载。建议恢复到空文件夹；旧版本可按恢复指南从 <code>history</code> 下载。</div>
             </div>
             <div class="guide-qa-item">
               <div class="guide-item-title">怎么把后台挂机内存压到最低、不写 C 盘？</div>

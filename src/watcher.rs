@@ -1,10 +1,11 @@
 use notify::{Config as NotifyConfig, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
-use tokio::time::{Instant, Sleep};
+use tokio::time::Instant;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WatcherStateEvent {
@@ -27,16 +28,20 @@ impl Default for WatcherStateEvent {
     }
 }
 
-#[derive(Debug)]
-pub enum WatcherCmd {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WatchedFolder {
+    pub id: String,
+    pub name: String,
+    pub local_dir: String,
+}
+
+enum WatcherCmd {
     UpdateConfig {
-        local_dir: String,
+        folders: Vec<WatchedFolder>,
         enabled: bool,
         debounce_secs: u64,
     },
-    FsChange {
-        file_name: Option<String>,
-    },
+    FsChange(Vec<PathBuf>),
     SyncStarted,
     SyncFinished,
     SkipPending,
@@ -52,7 +57,7 @@ impl WatcherController {
     pub fn start<F, S>(on_state: S, on_trigger: F) -> Self
     where
         S: Fn(WatcherStateEvent) + Send + Sync + 'static,
-        F: Fn() + Send + Sync + 'static,
+        F: Fn(Vec<String>) + Send + Sync + 'static,
     {
         let (tx, rx) = mpsc::unbounded_channel();
         let tx_clone = tx.clone();
@@ -63,9 +68,9 @@ impl WatcherController {
         Self { tx }
     }
 
-    pub fn update_config(&self, local_dir: String, enabled: bool, debounce_secs: u64) {
+    pub fn update_config(&self, folders: Vec<WatchedFolder>, enabled: bool, debounce_secs: u64) {
         let _ = self.tx.send(WatcherCmd::UpdateConfig {
-            local_dir,
+            folders,
             enabled,
             debounce_secs: debounce_secs.clamp(3, 600),
         });
@@ -95,43 +100,37 @@ fn should_react(kind: &EventKind) -> bool {
     )
 }
 
-fn extract_display_name(root: &Path, paths: &[PathBuf]) -> Option<String> {
-    let first = paths.first()?;
-    if let Ok(rel) = first.strip_prefix(root) {
-        let text = rel.to_string_lossy().to_string();
-        if !text.is_empty() {
-            return Some(text);
-        }
-    }
-    first
-        .file_name()
-        .map(|s| s.to_string_lossy().to_string())
-}
-
 fn create_watcher(
-    local_dir: &str,
+    folders: &[WatchedFolder],
     tx: mpsc::UnboundedSender<WatcherCmd>,
-) -> Result<RecommendedWatcher, String> {
-    let root = PathBuf::from(local_dir);
-    let root_for_cb = root.clone();
-    let mut watcher = RecommendedWatcher::new(
+) -> (Option<RecommendedWatcher>, Vec<WatchedFolder>, Option<String>) {
+    let mut watcher = match RecommendedWatcher::new(
         move |res: notify::Result<Event>| {
             if let Ok(event) = res {
                 if should_react(&event.kind) {
-                    let file_name = extract_display_name(&root_for_cb, &event.paths);
-                    let _ = tx.send(WatcherCmd::FsChange { file_name });
+                    let _ = tx.send(WatcherCmd::FsChange(event.paths));
                 }
             }
         },
         NotifyConfig::default(),
-    )
-    .map_err(|e| format!("创建文件夹监听失败: {e}"))?;
-
-    watcher
-        .watch(&root, RecursiveMode::Recursive)
-        .map_err(|e| format!("无法监听目录 {local_dir}: {e}"))?;
-
-    Ok(watcher)
+    ) {
+        Ok(watcher) => watcher,
+        Err(err) => return (None, Vec::new(), Some(format!("创建文件夹监听失败: {err}"))),
+    };
+    let mut watched = Vec::new();
+    let mut errors = Vec::new();
+    for folder in folders {
+        let root = Path::new(&folder.local_dir);
+        if !root.is_dir() {
+            errors.push(format!("{}：文件夹不存在", root.display()));
+        } else if let Err(err) = watcher.watch(root, RecursiveMode::Recursive) {
+            errors.push(format!("{}：{err}", root.display()));
+        } else {
+            watched.push(folder.clone());
+        }
+    }
+    let watch_error = (!errors.is_empty()).then(|| errors.join("；"));
+    ((!watched.is_empty()).then_some(watcher), watched, watch_error)
 }
 
 async fn run_coordinator<F>(
@@ -140,16 +139,17 @@ async fn run_coordinator<F>(
     on_state: Arc<dyn Fn(WatcherStateEvent) + Send + Sync>,
     on_trigger: F,
 ) where
-    F: Fn() + Send + Sync + 'static,
+    F: Fn(Vec<String>) + Send + Sync + 'static,
 {
-    let mut local_dir = String::new();
-    let mut enabled = false;
+    let mut configured = Vec::new();
+    let mut watched = Vec::new();
     let mut debounce_secs: u64 = 20;
     let mut watcher_handle: Option<RecommendedWatcher> = None;
     let mut watch_error: Option<String> = None;
 
     let mut is_syncing = false;
-    let mut pending_after_sync = false;
+    let mut dirty_folder_ids = BTreeSet::new();
+    let mut pending_after_sync_ids = BTreeSet::new();
     let mut deadline: Option<Instant> = None;
     let mut last_file: Option<String> = None;
     let mut last_emitted_rem: Option<u64> = None;
@@ -165,12 +165,6 @@ async fn run_coordinator<F>(
     };
 
     loop {
-        let sleep_fut: std::pin::Pin<Box<Sleep>> = if deadline.is_some() {
-            Box::pin(tokio::time::sleep(Duration::from_millis(250)))
-        } else {
-            Box::pin(tokio::time::sleep(Duration::from_secs(3600)))
-        };
-
         tokio::select! {
             maybe_cmd = rx.recv() => {
                 let Some(cmd) = maybe_cmd else { break };
@@ -179,113 +173,115 @@ async fn run_coordinator<F>(
                         drop(watcher_handle.take());
                         break;
                     }
-                    WatcherCmd::UpdateConfig { local_dir: new_dir, enabled: new_enabled, debounce_secs: new_secs } => {
-                        let dir_changed = new_dir.trim() != local_dir.trim();
-                        local_dir = new_dir.trim().to_string();
-                        enabled = new_enabled;
+                    WatcherCmd::UpdateConfig { mut folders, enabled, debounce_secs: new_secs } => {
                         debounce_secs = new_secs;
-                        watch_error = None;
-
-                        if !enabled || local_dir.is_empty() || !Path::new(&local_dir).is_dir() {
+                        if !enabled {
+                            folders.clear();
+                        }
+                        if folders != configured || watch_error.is_some() {
                             drop(watcher_handle.take());
-                            deadline = None;
-                            pending_after_sync = false;
-                            last_emitted_rem = None;
-                            if enabled && !local_dir.is_empty() && !Path::new(&local_dir).is_dir() {
-                                watch_error = Some("目标文件夹不存在，监听未启动".to_string());
+                            configured = folders;
+                            if configured.is_empty() {
+                                watched.clear();
+                                watch_error = None;
+                            } else {
+                                (watcher_handle, watched, watch_error) =
+                                    create_watcher(&configured, self_tx.clone());
                             }
-                            emit_state("disabled", 0, debounce_secs, &None, &watch_error);
-                        } else if dir_changed || watcher_handle.is_none() {
-                            drop(watcher_handle.take());
-                            deadline = None;
-                            last_emitted_rem = None;
-                            match create_watcher(&local_dir, self_tx.clone()) {
-                                Ok(w) => {
-                                    watcher_handle = Some(w);
-                                    let status = if is_syncing { "syncing" } else { "idle" };
-                                    emit_state(status, 0, debounce_secs, &last_file, &None);
-                                }
-                                Err(e) => {
-                                    watch_error = Some(e);
-                                    emit_state("disabled", 0, debounce_secs, &None, &watch_error);
-                                }
+                            let still_watched = |id: &String| watched.iter().any(|folder| &folder.id == id);
+                            dirty_folder_ids.retain(still_watched);
+                            pending_after_sync_ids.retain(still_watched);
+                            if dirty_folder_ids.is_empty() {
+                                deadline = None;
+                                last_emitted_rem = None;
+                                last_file = None;
                             }
-                        } else if let Some(d) = deadline {
+                        }
+                        if let Some(d) = deadline {
                             let rem = d.saturating_duration_since(Instant::now()).as_millis().div_ceil(1000) as u64;
                             let clamped = rem.min(debounce_secs);
                             deadline = Some(Instant::now() + Duration::from_secs(clamped));
                             last_emitted_rem = Some(clamped);
-                            emit_state("counting", clamped, debounce_secs, &last_file, &None);
+                            emit_state("counting", clamped, debounce_secs, &last_file, &watch_error);
                         } else {
-                            let status = if is_syncing { "syncing" } else { "idle" };
-                            emit_state(status, 0, debounce_secs, &last_file, &None);
+                            let status = if watched.is_empty() { "disabled" } else if is_syncing { "syncing" } else { "idle" };
+                            emit_state(status, 0, debounce_secs, &last_file, &watch_error);
                         }
                     }
-                    WatcherCmd::FsChange { file_name } => {
-                        if !enabled || watcher_handle.is_none() {
-                            continue;
+                    WatcherCmd::FsChange(paths) => {
+                        let mut matched = false;
+                        for path in paths {
+                            // 嵌套目录以最具体的监听根为准，重命名则分别处理两端。
+                            let owner = watched.iter().filter_map(|folder| {
+                                let root = Path::new(&folder.local_dir);
+                                path.strip_prefix(root).ok().map(|relative| (root.components().count(), folder, relative))
+                            }).max_by_key(|(depth, _, _)| *depth);
+                            let Some((_, folder, relative)) = owner else { continue };
+                            matched = true;
+                            if is_syncing {
+                                pending_after_sync_ids.insert(folder.id.clone());
+                            } else {
+                                dirty_folder_ids.insert(folder.id.clone());
+                            }
+                            let relative = if relative.as_os_str().is_empty() { ".".into() } else { relative.to_string_lossy() };
+                            last_file = Some(if configured.len() > 1 {
+                                format!("[{}] {relative}", folder.name)
+                            } else {
+                                relative.into_owned()
+                            });
                         }
-                        if file_name.is_some() {
-                            last_file = file_name;
-                        }
+                        if !matched { continue; }
                         if is_syncing {
-                            pending_after_sync = true;
-                            emit_state("syncing", 0, debounce_secs, &last_file, &None);
+                            emit_state("syncing", 0, debounce_secs, &last_file, &watch_error);
                         } else {
                             deadline = Some(Instant::now() + Duration::from_secs(debounce_secs));
                             last_emitted_rem = Some(debounce_secs);
-                            emit_state("counting", debounce_secs, debounce_secs, &last_file, &None);
+                            emit_state("counting", debounce_secs, debounce_secs, &last_file, &watch_error);
                         }
                     }
                     WatcherCmd::SyncStarted => {
                         is_syncing = true;
+                        pending_after_sync_ids.append(&mut dirty_folder_ids);
                         deadline = None;
                         last_emitted_rem = None;
-                        emit_state("syncing", 0, debounce_secs, &last_file, &None);
+                        let status = if watched.is_empty() { "disabled" } else { "syncing" };
+                        emit_state(status, 0, debounce_secs, &last_file, &watch_error);
                     }
                     WatcherCmd::SyncFinished => {
                         is_syncing = false;
-                        if pending_after_sync && enabled && watcher_handle.is_some() {
-                            pending_after_sync = false;
+                        if !pending_after_sync_ids.is_empty() && !watched.is_empty() {
+                            dirty_folder_ids.append(&mut pending_after_sync_ids);
                             deadline = Some(Instant::now() + Duration::from_secs(debounce_secs));
                             last_emitted_rem = Some(debounce_secs);
-                            emit_state("counting", debounce_secs, debounce_secs, &last_file, &None);
+                            emit_state("counting", debounce_secs, debounce_secs, &last_file, &watch_error);
                         } else {
-                            pending_after_sync = false;
                             last_file = None;
-                            let status = if enabled && watcher_handle.is_some() { "idle" } else { "disabled" };
+                            let status = if watched.is_empty() { "disabled" } else { "idle" };
                             emit_state(status, 0, debounce_secs, &None, &watch_error);
                         }
                     }
                     WatcherCmd::SkipPending => {
-                        deadline = None;
-                        pending_after_sync = false;
-                        last_emitted_rem = None;
-                        last_file = None;
-                        let status = if enabled && watcher_handle.is_some() {
-                            if is_syncing { "syncing" } else { "idle" }
-                        } else {
-                            "disabled"
-                        };
-                        emit_state(status, 0, debounce_secs, &None, &watch_error);
+                        if deadline.is_some() {
+                            deadline = Some(Instant::now());
+                        }
                     }
                 }
             }
-            _ = sleep_fut => {
+            _ = tokio::time::sleep(Duration::from_millis(250)), if deadline.is_some() => {
                 if let Some(d) = deadline {
                     let now = Instant::now();
                     if now >= d {
                         deadline = None;
                         last_emitted_rem = None;
                         is_syncing = true;
-                        emit_state("syncing", 0, debounce_secs, &last_file, &None);
-                        on_trigger();
+                        emit_state("syncing", 0, debounce_secs, &last_file, &watch_error);
+                        on_trigger(std::mem::take(&mut dirty_folder_ids).into_iter().collect());
                     } else {
                         let rem = d.saturating_duration_since(now).as_millis().div_ceil(1000) as u64;
                         let rem = rem.max(1).min(debounce_secs);
                         if last_emitted_rem != Some(rem) {
                             last_emitted_rem = Some(rem);
-                            emit_state("counting", rem, debounce_secs, &last_file, &None);
+                            emit_state("counting", rem, debounce_secs, &last_file, &watch_error);
                         }
                     }
                 }

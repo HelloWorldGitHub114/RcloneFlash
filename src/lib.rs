@@ -302,21 +302,26 @@ async fn import_rclone_conf(
 fn start_sync_all(state: State<'_, AppState>) {
     state
         .coord
-        .spawn_batch_sync("手动一键同步".to_string(), None, false);
+        .spawn_batch_sync("手动一键同步".to_string(), None, None, false);
 }
 
 #[tauri::command]
 fn sync_single_target(state: State<'_, AppState>, target_id: String) {
     state
         .coord
-        .spawn_batch_sync("单目标手动同步".to_string(), Some(target_id), false);
+        .spawn_batch_sync("单目标手动同步".to_string(), None, Some(target_id), false);
+}
+
+#[tauri::command]
+fn sync_single_folder(state: State<'_, AppState>, folder_id: String) {
+    state.coord.spawn_batch_sync("单文件夹手动同步".to_string(), Some(vec![folder_id]), None, false);
 }
 
 #[tauri::command]
 fn run_bisync_now(state: State<'_, AppState>) {
     state
         .coord
-        .spawn_batch_sync("手动双向同步".to_string(), None, true);
+        .spawn_batch_sync("手动双向同步".to_string(), None, None, true);
 }
 
 #[tauri::command]
@@ -339,6 +344,7 @@ fn clear_sync_history(state: State<'_, AppState>) -> Result<Vec<SyncRecord>, Str
 async fn list_cloud_files(
     state: State<'_, AppState>,
     target_id: String,
+    remote_subdir: Option<String>,
 ) -> Result<Vec<RemoteFileItem>, String> {
     let cfg = state.coord.config.lock().await.clone();
     let target = cfg
@@ -347,12 +353,12 @@ async fn list_cloud_files(
         .find(|t| t.id == target_id)
         .cloned()
         .ok_or_else(|| "未找到指定的存储目标".to_string())?;
-    list_remote_files(&cfg, &target).await
+    list_remote_files(&cfg, &target, remote_subdir.as_deref().unwrap_or_default()).await
 }
 
 #[tauri::command]
-fn restore_cloud_to_dir(state: State<'_, AppState>, target_id: String, target_dir: String) {
-    state.coord.spawn_restore(target_id, target_dir);
+fn restore_cloud_to_dir(state: State<'_, AppState>, target_id: String, remote_subdir: Option<String>, target_dir: String) {
+    state.coord.spawn_restore(target_id, remote_subdir.unwrap_or_default(), target_dir);
 }
 
 #[tauri::command]
@@ -418,6 +424,7 @@ pub fn run() {
             import_rclone_conf,
             start_sync_all,
             sync_single_target,
+            sync_single_folder,
             run_bisync_now,
             cancel_active_job,
             skip_debounce,
@@ -443,7 +450,7 @@ pub fn run() {
                     app_h
                         .state::<AppState>()
                         .coord
-                        .spawn_batch_sync("托盘手动同步".to_string(), None, false);
+                        .spawn_batch_sync("托盘手动同步".to_string(), None, None, false);
                 },
                 |app_h| {
                     trigger_quit(app_h);
@@ -509,7 +516,7 @@ pub fn run() {
                             bridge_handle
                                 .state::<AppState>()
                                 .coord
-                                .spawn_batch_sync("托盘手动同步".to_string(), None, false);
+                                .spawn_batch_sync("托盘手动同步".to_string(), None, None, false);
                         }
                         EngineEvent::TrayQuit => {
                             trigger_quit(&bridge_handle);
@@ -542,7 +549,7 @@ pub fn run() {
             let keep_in_tray = state.keep_in_tray.load(Ordering::SeqCst);
             if keep_in_tray {
                 set_tray_visible(app_handle, true);
-                // Let the window close and destroy completely so all msedgewebview2.exe child processes exit.
+                // 先销毁窗口，确保 WebView2 子进程退出。
             } else {
                 trigger_quit(app_handle);
             }

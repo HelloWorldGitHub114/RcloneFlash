@@ -3,7 +3,7 @@
 
   const { invoke } = window.__TAURI__.core;
   const { listen } = window.__TAURI__.event;
-  const { open: openDialog } = window.__TAURI__.dialog;
+  const { open: openDialog, ask: confirmDialog } = window.__TAURI__.dialog;
 
   const SYNC_MODES = [
     {
@@ -85,7 +85,8 @@
     initialLowMemory: false,
     activeView: "dashboard",
     targetReturnView: "dashboard",
-    // Target Editor
+    folderEditor: null,
+    // 存储目标编辑草稿
     editor: {
       isNew: true,
       draft: null,
@@ -98,9 +99,10 @@
       authSeq: 0,
       testSeq: 0,
     },
-    // Restore
+    // 还原清单
     restore: {
       targetId: "",
+      remoteSubdir: "",
       files: [],
       loading: false,
       query: "",
@@ -178,7 +180,7 @@
     $("toast-banner").classList.add("hidden");
   }
 
-  // Targeted DOM updates for Status / Progress / Overview (never disturbs open modals)
+  // 同步事件只更新状态和进度，不重建正在编辑的表单。
   function renderStatusAndProgress() {
     const cfg = state.config;
     if (!cfg) return;
@@ -198,7 +200,7 @@
       badge.textContent = "待配置";
       syncBtn.textContent = "立即同步";
       syncBtn.className = "btn btn-primary btn-sm";
-    } else if (ws.error) {
+    } else if (ws.error && ws.status === "disabled") {
       badge.className = "badge badge-danger";
       badge.textContent = "监听异常";
       syncBtn.textContent = "立即同步";
@@ -210,18 +212,13 @@
       syncBtn.className = "btn btn-primary btn-sm";
     } else {
       badge.className = "badge badge-ok";
-      badge.textContent = cfg.watch_enabled ? "监听中" : "就绪";
+      badge.textContent = cfg.watch_enabled && ws.status !== "disabled" ? "监听中" : "就绪";
       syncBtn.textContent = "立即同步";
       syncBtn.className = "btn btn-primary btn-sm";
     }
     syncBtn.disabled = !state.isSyncing && !state.isReady;
 
-    // Folder
-    const localDir = (cfg.local_dir || "").trim();
-    $("dash-local-dir").textContent = localDir || "尚未选择本地同步文件夹（点击右上角「设置」配置）";
-    $("btn-open-folder").disabled = !localDir;
-
-    // Pills
+    // 状态标签
     const cryptPill = $("pill-crypt");
     cryptPill.textContent = cfg.crypt_enabled
       ? cfg.crypt_password
@@ -231,21 +228,21 @@
     cryptPill.className = cfg.crypt_enabled ? (cfg.crypt_password ? "meta-pill ok" : "meta-pill warn") : "meta-pill";
 
     const watchPill = $("pill-watch");
+    const watchErrorPill = $("pill-watch-error");
+    watchErrorPill.classList.toggle("hidden", !ws.error || !cfg.watch_enabled);
+    watchErrorPill.textContent = ws.status === "disabled" ? "目录监听失败" : "部分目录监听失败";
+    watchErrorPill.title = ws.error || "";
     if (!cfg.watch_enabled) {
       watchPill.textContent = "变更监听：已关闭";
       watchPill.className = "meta-pill";
-      skipBtn.classList.add("hidden");
-    } else if (ws.error) {
-      watchPill.textContent = `监听异常: ${ws.error}`;
-      watchPill.className = "meta-pill warn";
       skipBtn.classList.add("hidden");
     } else if (ws.status === "counting") {
       watchPill.textContent = `检测到 ${ws.last_file || "文件改动"} · ${ws.remaining_secs}s 后同步`;
       watchPill.className = "meta-pill ok";
       skipBtn.classList.remove("hidden");
     } else {
-      watchPill.textContent = `变更监听：防抖 ${cfg.debounce_seconds}s`;
-      watchPill.className = "meta-pill ok";
+      watchPill.textContent = ws.status === "disabled" ? "变更监听：待命" : `变更监听：防抖 ${cfg.debounce_seconds}s`;
+      watchPill.className = ws.status === "disabled" ? "meta-pill" : "meta-pill ok";
       skipBtn.classList.add("hidden");
     }
 
@@ -270,7 +267,7 @@
       rcPill.className = "meta-pill ok";
     }
 
-    // Progress box
+    // 同步进度
     const box = $("progress-box");
     const prog = state.progress;
     if (state.isSyncing && prog) {
@@ -294,9 +291,186 @@
       box.classList.add("hidden");
     }
 
-    // Restore button & onboarding hint
+    // 还原入口与入门提示
     $("btn-open-restore").disabled = !cfg.targets || cfg.targets.length === 0;
     $("onboarding-hint")?.classList.toggle("hidden", !!state.isReady);
+    for (const button of $("folders-container").querySelectorAll("[data-action=sync]")) {
+      button.disabled = state.isSyncing || !state.isReady || button.dataset.routed !== "true";
+    }
+  }
+
+  function folderName(localDir) {
+    return localDir.trim().replace(/[\\/]+$/, "").split(/[\\/]/).pop().trim();
+  }
+
+  function cleanSubdir(raw) {
+    const segment = raw.replace(/[\\/:*?"<>|\u0000-\u001f\u007f-\u009f]/g, "").replace(/\.\./g, "").replace(/^[. ]+|[. ]+$/g, "");
+    return /^(CON|PRN|AUX|NUL|(?:COM|LPT)[1-9¹²³])$/i.test(segment.split(".")[0].trimEnd()) ? `_${segment}` : segment;
+  }
+
+  function isAbsoluteFolder(value) {
+    return /^(?:[a-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+)/i.test(value) ||
+      (!/Windows/i.test(navigator.userAgent) && value.startsWith("/"));
+  }
+
+  function localPathKey(value) {
+    const windows = /Windows/i.test(navigator.userAgent);
+    const normalized = (windows ? value.replace(/\\/g, "/") : value).replace(/\/+$/, "");
+    const parts = [];
+    for (const segment of normalized.split("/")) {
+      if (segment === ".." && parts.at(-1) && !parts.at(-1).endsWith(":")) parts.pop();
+      else if (segment !== ".") parts.push(segment);
+    }
+    const key = parts.join("/");
+    return windows ? key.toLowerCase() : key;
+  }
+
+  function folderMatches(folder, target) {
+    if (!target?.enabled || (folder.target_ids.length && !folder.target_ids.includes(target.id))) return false;
+    const protocol = target.protocol.trim();
+    if (protocol === "webdav") return !!target.options.url?.trim();
+    if (protocol === "sftp" || protocol === "ftp") return !!target.options.host?.trim();
+    if (protocol === "local" || protocol === "s3") return !!target.remote_dir.trim();
+    return !!protocol && (!!target.remote_dir.trim() || Object.keys(target.options).length > 0);
+  }
+
+  function renderFolders() {
+    const cfg = state.config;
+    if (!cfg) return;
+    $("folders-count").textContent = cfg.folders.length;
+    for (const [id, dashboard] of [["folders-container", true], ["set-folders-list", false]]) {
+      $(id).innerHTML = cfg.folders.map((folder) => {
+        const scope = folder.target_ids.length
+          ? cfg.targets.filter((target) => folder.target_ids.includes(target.id)).map((target) => target.name).join("、")
+          : "全部已启用目标";
+        const routed = folder.enabled && isAbsoluteFolder(folder.local_dir) && !!cleanSubdir(folder.remote_subdir) && cfg.targets.some((target) => folderMatches(folder, target));
+        return `<div class="mini-row folder-row" data-folder-id="${esc(folder.id)}">
+          <input type="checkbox" data-action="toggle" aria-label="启用 ${esc(folder.name)}" ${folder.enabled ? "checked" : ""} />
+          <div class="folder-info">
+            <div class="folder-heading">
+              <strong>${esc(folder.name)}</strong>
+              <span class="tag">云端: /${esc(folder.remote_subdir)}</span>
+              <span class="tag">${esc(scope || "未匹配目标")}</span>
+            </div>
+            <div class="folder-path" title="${esc(folder.local_dir)}">${esc(folder.local_dir)}</div>
+          </div>
+          <div class="folder-actions">
+            ${dashboard ? `<button class="btn btn-secondary btn-xs" data-action="open" type="button">打开</button>
+            <button class="btn btn-secondary btn-xs" data-action="sync" data-routed="${routed}" type="button" ${!routed || state.isSyncing || !state.isReady ? "disabled" : ""}>同步</button>` : ""}
+            <button class="btn btn-secondary btn-xs" data-action="edit" type="button">编辑</button>
+            <button class="btn btn-ghost btn-xs" data-action="delete" type="button">删除</button>
+          </div>
+        </div>`;
+      }).join("") || '<button class="btn btn-ghost btn-sm folder-empty" data-action="add" type="button">+ 添加第一个同步文件夹</button>';
+    }
+  }
+
+  function folderEditorTargetIds() {
+    return $("fld-target-all").checked ? [] : Array.from($("fld-target-list").querySelectorAll("input:checked"), (input) => input.value);
+  }
+
+  function updateFolderPreview() {
+    const specific = $("fld-target-selected").checked;
+    $("fld-target-list").classList.toggle("hidden", !specific);
+    const targetIds = folderEditorTargetIds();
+    const target = state.config.targets.find((item) => specific ? targetIds.includes(item.id) : item.enabled);
+    const localDir = $("fld-local-dir").value.trim();
+    const localTail = folderName(localDir);
+    const rawSubdir = $("fld-remote-subdir").value.trim();
+    const subdir = cleanSubdir(rawSubdir);
+    const base = target ? formatDestination(target).replace(/\/+$/, "") : "<目标远端>";
+    const srcLabel = localTail ? `本地 .../${localTail}/*` : "本地文件夹/*";
+    const dstLabel = subdir ? `${base}/files/${subdir}/*` : `${base}/files/<云端文件夹名>/*`;
+    $("fld-remote-preview").textContent = `映射：${srcLabel} → ${dstLabel}`;
+
+    const editor = state.folderEditor;
+    if (editor) {
+      const others = state.config.folders.filter((item) => item.id !== editor.folder?.id);
+      const dup = subdir && rawSubdir === subdir && others.some((item) => item.remote_subdir.toLowerCase() === subdir.toLowerCase());
+      const error = $("folder-error");
+      if (dup) {
+        error.textContent = `云端文件夹名「${subdir}」已被其他配置使用，请手动修改为好区分的名称。`;
+        error.classList.remove("hidden");
+      } else if (error.textContent.includes("已被其他配置使用")) {
+        error.classList.add("hidden");
+      }
+    }
+  }
+
+  function openFolderEditor(folder) {
+    const returnView = state.activeView === "settings" ? "settings" : "dashboard";
+    state.folderEditor = { folder, returnView };
+    $("folder-error").textContent = "";
+    $("folder-error").classList.add("hidden");
+    $("btn-folder-back").textContent = returnView === "settings" ? "← 返回设置" : "← 返回总览";
+    $("folder-editor-title").textContent = folder ? "编辑文件夹" : "添加文件夹";
+    $("fld-local-dir").value = folder?.local_dir || "";
+    $("fld-name").value = folder?.name || "";
+    $("fld-remote-subdir").value = folder?.remote_subdir || "";
+    const targetIds = folder?.target_ids || [];
+    $("fld-target-all").checked = !targetIds.length;
+    $("fld-target-selected").checked = !!targetIds.length;
+    $("fld-target-list").innerHTML = state.config.targets.map((target) =>
+      `<label class="switch-inline"><input type="checkbox" value="${esc(target.id)}" ${targetIds.includes(target.id) ? "checked" : ""} /> ${esc(target.name)}${target.enabled ? "" : "（已停用）"}</label>`
+    ).join("") || '<div class="muted text-xs">还没有存储目标</div>';
+    updateFolderPreview();
+    switchView("folder");
+  }
+
+  async function leaveFolderEditor() {
+    const editor = state.folderEditor;
+    if (!editor || $("btn-fld-save").disabled) return;
+    const { folder, returnView } = editor;
+    const changed = $("fld-local-dir").value !== (folder?.local_dir || "") ||
+      $("fld-name").value !== (folder?.name || "") ||
+      $("fld-remote-subdir").value !== (folder?.remote_subdir || "") ||
+      $("fld-target-selected").checked !== !!folder?.target_ids.length ||
+      folderEditorTargetIds().sort().join("\0") !== (folder?.target_ids || []).slice().sort().join("\0");
+    if (changed && !await confirmDialog("放弃尚未保存的文件夹设置吗？", { title: "放弃更改", kind: "warning" })) return;
+    state.folderEditor = null;
+    switchView(returnView);
+  }
+
+  async function saveFolderEditor() {
+    const { folder, returnView } = state.folderEditor;
+    const others = state.config.folders.filter((item) => item.id !== folder?.id);
+    const localDir = $("fld-local-dir").value.trim();
+    const rawSubdir = $("fld-remote-subdir").value.trim();
+    const subdir = cleanSubdir(rawSubdir);
+    const name = $("fld-name").value.trim() || subdir || folderName(localDir);
+    const targetIds = folderEditorTargetIds();
+    const error = $("folder-error");
+    const invalid =
+      !isAbsoluteFolder(localDir) ? "请输入本地文件夹的绝对路径。" :
+      others.some((item) => localPathKey(item.local_dir) === localPathKey(localDir)) ? "该本地路径已添加。" :
+      !rawSubdir ? "请填写云端文件夹名映射。" :
+      !subdir || rawSubdir !== subdir ? "云端文件夹名只能是单层目录名，不能包含斜杠、连续点或非法字符。" :
+      others.some((item) => item.remote_subdir.toLowerCase() === subdir.toLowerCase()) ? `云端文件夹名「${subdir}」已被其他配置使用，请手动修改为好区分的名称。` :
+      $("fld-target-selected").checked && !targetIds.length ? "请至少勾选一个存储目标。" : "";
+    error.textContent = invalid;
+    error.classList.toggle("hidden", !invalid);
+    if (invalid) return;
+    const button = $("btn-fld-save");
+    button.disabled = true;
+    try {
+      if (folder && subdir !== folder.remote_subdir) {
+        const message = "更换云端子目录后，原位置的已有备份不会自动移动。请确认新位置的内容可以按当前同步模式更新。继续吗？";
+        if (!await confirmDialog(message, { title: "更改云端备份位置", kind: "warning" })) return;
+      }
+      const saved = { id: folder?.id || "", name, local_dir: localDir, remote_subdir: subdir, enabled: folder?.enabled ?? true, target_ids: targetIds };
+      const previous = state.config.folders;
+      state.config.folders = folder ? previous.map((item) => item.id === folder.id ? saved : item) : [...previous, saved];
+      if (!await persistConfigImmediate()) {
+        state.config.folders = previous;
+        error.textContent = "保存失败，请重试。当前填写内容已保留。";
+        error.classList.remove("hidden");
+        return;
+      }
+      state.folderEditor = null;
+      switchView(returnView);
+    } finally {
+      button.disabled = false;
+    }
   }
 
   function renderBisyncBar() {
@@ -324,7 +498,9 @@
     } else if (cfg.targets[0]) {
       sel.value = cfg.targets[0].id;
     }
-    $("btn-run-bisync").disabled = !cfg.bisync_enabled || !cfg.local_dir || state.isSyncing;
+    const primary = cfg.targets.find((target) => target.id === cfg.bisync_target_id);
+    $("btn-run-bisync").disabled = !cfg.bisync_enabled || !state.isReady || state.isSyncing ||
+      !cfg.folders.some((folder) => folder.enabled && isAbsoluteFolder(folder.local_dir) && !!cleanSubdir(folder.remote_subdir) && folderMatches(folder, primary));
   }
 
   function renderTargets() {
@@ -509,13 +685,14 @@
   }
 
   function renderAllMain() {
+    renderFolders();
     renderStatusAndProgress();
     renderBisyncBar();
     renderTargets();
     renderHistory();
   }
 
-  // Settings View
+  // 设置页
   function renderRcloneProbeStatus() {
     const el = $("rclone-probe-status");
     const ri = state.rcloneInfo;
@@ -604,7 +781,7 @@
     $("settings-error-box").classList.add("hidden");
     $("set-import-msg").classList.add("hidden");
 
-    $("set-local-dir").value = cfg.local_dir || "";
+    renderFolders();
     $("set-launch-sync").checked = !!cfg.auto_sync_on_launch;
     $("set-minimize-tray").checked = !!cfg.minimize_to_tray;
     $("set-autostart").checked = !!state.autostart;
@@ -638,6 +815,7 @@
       dashboard: "view-dashboard",
       settings: "view-settings",
       target: "view-target",
+      folder: "view-folder",
       restore: "view-restore",
       guide: "view-guide",
     };
@@ -645,7 +823,7 @@
       $(elId).classList.toggle("hidden", key !== viewName);
     });
 
-    $("topbar-nav").classList.toggle("hidden", viewName === "target");
+    $("topbar-nav").classList.toggle("hidden", viewName === "target" || viewName === "folder");
     $("btn-nav-dashboard").classList.toggle("active", viewName === "dashboard");
     $("btn-open-restore").classList.toggle("active", viewName === "restore");
     $("btn-open-settings").classList.toggle("active", viewName === "settings");
@@ -657,7 +835,7 @@
     window.scrollTo(0, 0);
   }
 
-  // Auto-save Engine (Unblocked: saves partial settings immediately)
+  // 允许先保存部分设置，后续再补齐。
   function setAutosavePill(saving, customText) {
     const pill = $("autosave-pill");
     pill.textContent = customText || (saving ? "正在保存..." : "已自动保存");
@@ -684,17 +862,20 @@
         setAutosavePill(false);
       }
       $("settings-error-box").classList.add("hidden");
+      renderFolders();
       renderStatusAndProgress();
       renderBisyncBar();
       renderTargets();
       renderHistory();
       renderRcloneProbeStatus();
+      return true;
     } catch (err) {
       if (seq !== state.saveSeq) return;
       setAutosavePill(false, "保存失败");
       $("settings-error-box").textContent = String(err);
       $("settings-error-box").classList.remove("hidden");
       showToast(`保存配置失败: ${err}`);
+      return false;
     }
   }
 
@@ -709,17 +890,17 @@
 
   function persistConfigImmediate() {
     state.configRev++;
-    void flushSave();
+    return flushSave();
   }
 
-  // Target Editor
+  // 存储目标编辑页
   async function ensureProvidersLoaded() {
     if (state.providers.length > 0 || state.providersLoading) return;
     state.providersLoading = true;
     try {
       state.providers = await invoke("list_providers");
     } catch (err) {
-      // Keep quick tabs usable even if rclone is missing
+      // 内核未就绪时，仍保留常用协议表单。
       console.warn("list_providers failed:", err);
     } finally {
       state.providersLoading = false;
@@ -1010,18 +1191,19 @@
     });
   }
 
-  // Cloud Restore
-  async function loadRestoreFiles(targetId) {
+  // 云端还原
+  async function loadRestoreFiles(targetId, remoteSubdir = $("restore-folder-select").value) {
     if (!targetId) return;
     const seq = ++state.restore.seq;
     state.restore.targetId = targetId;
+    state.restore.remoteSubdir = remoteSubdir;
     state.restore.loading = true;
     state.restore.files = [];
     $("restore-error").classList.add("hidden");
     renderRestoreList();
 
     try {
-      const files = await invoke("list_cloud_files", { targetId });
+      const files = await invoke("list_cloud_files", { targetId, remoteSubdir });
       if (seq !== state.restore.seq) return;
       state.restore.files = files || [];
     } catch (err) {
@@ -1084,6 +1266,10 @@
     const chosenId =
       initialTargetId && targets.some((t) => t.id === initialTargetId) ? initialTargetId : targets[0].id;
     sel.value = chosenId;
+    $("restore-folder-select").innerHTML = '<option value="">全部目录</option>' +
+      state.config.folders.filter((folder) => folder.remote_subdir).map((folder) =>
+        `<option value="${esc(folder.remote_subdir)}">${esc(folder.name)} · /${esc(folder.remote_subdir)}</option>`
+      ).join("");
     $("restore-search").value = "";
     state.restore.query = "";
     switchView("restore");
@@ -1100,7 +1286,7 @@
     switchView(state.targetReturnView || "dashboard");
   }
 
-  // Event wiring
+  // 页面事件
   function bindStaticEvents() {
     window.matchMedia?.("(prefers-color-scheme: dark)")?.addEventListener("change", () => {
       if (state.config && state.config.theme === "system") applyTheme("system");
@@ -1146,9 +1332,62 @@
       }
     });
 
-    $("btn-open-folder").addEventListener("click", () => {
-      if (state.config?.local_dir) {
-        invoke("open_local_folder", { path: state.config.local_dir }).catch(showToast);
+    for (const id of ["btn-dash-add-folder", "btn-set-add-folder"]) {
+      $(id).addEventListener("click", () => openFolderEditor(null));
+    }
+    for (const id of ["folders-container", "set-folders-list"]) {
+      $(id).addEventListener("click", async (event) => {
+        const button = event.target.closest("button[data-action]");
+        if (!button) return;
+        const action = button.dataset.action;
+        if (action === "add") {
+          openFolderEditor(null);
+          return;
+        }
+        const folderId = button.closest("[data-folder-id]").dataset.folderId;
+        const folder = state.config.folders.find((item) => item.id === folderId);
+        if (!folder) return;
+        if (action === "edit") openFolderEditor(folder);
+        if (action === "open") invoke("open_local_folder", { path: folder.local_dir }).catch(showToast);
+        if (action === "sync") invoke("sync_single_folder", { folderId }).catch(showToast);
+        if (action === "delete" && await confirmDialog(`移除「${folder.name}」的同步配置？本地和云端文件都会保留。`, { title: "删除同步文件夹", kind: "warning" })) {
+          state.config.folders = state.config.folders.filter((item) => item.id !== folderId);
+          renderFolders();
+          void persistConfigImmediate();
+        }
+      });
+      $(id).addEventListener("change", (event) => {
+        const input = event.target.closest("[data-action=toggle]");
+        if (!input) return;
+        const folderId = input.closest("[data-folder-id]").dataset.folderId;
+        const folder = state.config.folders.find((item) => item.id === folderId);
+        folder.enabled = input.checked;
+        renderFolders();
+        void persistConfigImmediate();
+      });
+    }
+    for (const id of ["btn-folder-back", "btn-folder-cancel"]) {
+      $(id).addEventListener("click", () => leaveFolderEditor().catch(showToast));
+    }
+    $("btn-fld-save").addEventListener("click", () => saveFolderEditor().catch(showToast));
+    $("fld-local-dir").addEventListener("input", updateFolderPreview);
+    $("fld-remote-subdir").addEventListener("input", updateFolderPreview);
+    for (const id of ["fld-target-all", "fld-target-selected", "fld-target-list"]) {
+      $(id).addEventListener("change", updateFolderPreview);
+    }
+    $("btn-fld-browse").addEventListener("click", async () => {
+      try {
+        const editor = state.folderEditor;
+        const picked = await openDialog({ directory: true, multiple: false, title: "选择需要同步的本地文件夹" });
+        if (state.folderEditor !== editor || typeof picked !== "string" || !picked) return;
+        const previous = folderName($("fld-local-dir").value);
+        const name = folderName(picked);
+        const subdirInput = $("fld-remote-subdir");
+        if (!subdirInput.value.trim() || subdirInput.value.trim() === cleanSubdir(previous)) subdirInput.value = cleanSubdir(name);
+        $("fld-local-dir").value = picked;
+        updateFolderPreview();
+      } catch (err) {
+        showToast(String(err));
       }
     });
 
@@ -1217,23 +1456,7 @@
       }
     });
 
-    // Settings inputs (auto-save)
-    $("set-local-dir").addEventListener("input", (e) => {
-      state.config.local_dir = e.currentTarget.value;
-      scheduleAutoSave();
-    });
-    $("btn-browse-local").addEventListener("click", async () => {
-      try {
-        const picked = await openDialog({ directory: true, multiple: false, title: "选择需要同步的本地文件夹" });
-        if (typeof picked === "string" && picked) {
-          state.config.local_dir = picked;
-          $("set-local-dir").value = picked;
-          persistConfigImmediate();
-        }
-      } catch (err) {
-        showToast(String(err));
-      }
-    });
+    // 设置项自动保存
     $("set-launch-sync").addEventListener("change", (e) => {
       state.config.auto_sync_on_launch = e.currentTarget.checked;
       persistConfigImmediate();
@@ -1390,7 +1613,7 @@
       persistConfigImmediate();
     });
 
-    // Target Editor static events
+    // 存储目标编辑事件
     $("tgt-name").addEventListener("input", (e) => {
       if (state.editor.draft) state.editor.draft.name = e.currentTarget.value;
     });
@@ -1554,9 +1777,12 @@
       switchView(state.targetReturnView || "dashboard");
     });
 
-    // Restore view events
+    // 还原页事件
     $("restore-target-select").addEventListener("change", (e) => {
       void loadRestoreFiles(e.currentTarget.value);
+    });
+    $("restore-folder-select").addEventListener("change", (e) => {
+      void loadRestoreFiles(state.restore.targetId, e.currentTarget.value);
     });
     $("restore-search").addEventListener("input", (e) => {
       state.restore.query = e.currentTarget.value;
@@ -1567,6 +1793,7 @@
     });
     $("btn-restore-start").addEventListener("click", async () => {
       if (!state.restore.targetId) return;
+      const { targetId, remoteSubdir } = state.restore;
       try {
         const picked = await openDialog({
           directory: true,
@@ -1575,7 +1802,8 @@
         });
         if (typeof picked === "string" && picked) {
           await invoke("restore_cloud_to_dir", {
-            targetId: state.restore.targetId,
+            targetId,
+            remoteSubdir,
             targetDir: picked,
           });
           switchView("dashboard");

@@ -8,8 +8,8 @@ fn main() {
 mod tests {
     use rclone_flash_lib::build_webview_browser_args;
     use rclone_flash_lib::config::{
-        append_history, load_config, save_config, trim_history, AppConfig, CloudTarget, SyncMode,
-        SyncRecord,
+        append_history, load_config, normalize_config, save_config, trim_history, AppConfig,
+        CloudTarget, SyncFolder, SyncMode, SyncRecord,
     };
     #[cfg(windows)]
     use rclone_flash_lib::dpapi::{protect_bytes, unprotect_bytes};
@@ -23,6 +23,7 @@ mod tests {
     use rclone_flash_lib::sync_engine::{
         is_periodic_sync_due, now_epoch_secs, EngineEvent, SyncCoordinator,
     };
+    use rclone_flash_lib::watcher::{WatchedFolder, WatcherController};
     use tokio::sync::mpsc;
     use std::collections::BTreeMap;
     use std::fs;
@@ -68,6 +69,20 @@ mod tests {
 
     fn scratch_dir(tag: &str) -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("_test_{}_{}", tag, std::process::id()))
+    }
+
+    fn spawn_rclone_server(rclone_exe: &Path, args: &[&str]) -> std::process::Child {
+        let mut cmd = std::process::Command::new(rclone_exe);
+        cmd.args(["--config", NULL_CONFIG, "serve"])
+            .args(args)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        cmd.spawn().expect("启动本地 rclone 服务")
     }
 
     fn collect_all_paths_and_bytes(
@@ -186,7 +201,7 @@ mod tests {
         target.remote_dir = "/my-bucket/Sub\\Dir/".into();
         assert_eq!(target.sanitized_remote_dir(), "my-bucket/Sub/Dir");
 
-        // Unblocked minimal config (e.g., user turns on minimize_to_tray before setting folder/targets)
+        // 允许先保存托盘等设置，再补齐文件夹和存储目标。
         let minimal_tray_cfg = AppConfig {
             minimize_to_tray: true,
             archive_retention_days: 14,
@@ -199,7 +214,13 @@ mod tests {
         assert_eq!(reloaded_min.archive_retention_days, 14);
 
         let mut cfg = AppConfig {
-            local_dir: root.to_string_lossy().to_string(),
+            folders: vec![SyncFolder {
+                id: "folder_1".into(),
+                name: "测试目录".into(),
+                local_dir: root.to_string_lossy().to_string(),
+                remote_subdir: "test_dir".into(),
+                ..Default::default()
+            }],
             crypt_enabled: true,
             crypt_password: "MasterPassword#2026".into(),
             crypt_salt: "Salt#2026".into(),
@@ -363,6 +384,8 @@ mod tests {
             "u_sftp".into(),
             "--pass".into(),
             "p_sftp".into(),
+            "--cache-dir".into(),
+            root.join("rclone-cache").to_string_lossy().into_owned(),
         ]);
 
         let _guard = CleanupGuard {
@@ -430,7 +453,13 @@ mod tests {
         };
 
         let cfg = AppConfig {
-            local_dir: local_src.to_string_lossy().to_string(),
+            folders: vec![SyncFolder {
+                id: "folder_1".into(),
+                name: "主目录".into(),
+                local_dir: local_src.to_string_lossy().to_string(),
+                remote_subdir: "main".into(),
+                ..Default::default()
+            }],
             crypt_enabled: true,
             crypt_password: "FlashMasterKey#2026".into(),
             crypt_salt: "FlashSalt#2026".into(),
@@ -458,9 +487,10 @@ mod tests {
         fs::write(local_src.join("子目录").join("totp.json"), secret_b).unwrap();
 
         let job_ctrl = Arc::new(ActiveJobControl::default());
+        let folder = cfg.folders[0].clone();
 
         for tgt in &cfg.targets {
-            let rec = run_sync_with_progress(&cfg, tgt, "多协议实测", job_ctrl.clone(), |_| {}).await;
+            let rec = run_sync_with_progress(&cfg, &folder, tgt, "多协议实测", job_ctrl.clone(), |_| {}).await;
             assert_eq!(rec.status, "success", "{} sync failed: {:?}", tgt.name, rec);
             assert_eq!(rec.transferred_files, 2);
         }
@@ -468,12 +498,12 @@ mod tests {
         for srv_dir in [&dav_srv_dir, &s3_srv_dir, &sftp_srv_dir, &local_bak_dir] {
             assert_encrypted_dir_has_no_plaintext(
                 srv_dir,
-                &["账户密码", "totp", "子目录"],
+                &["账户密码", "totp", "子目录", "main"],
                 &[secret_a, secret_b],
             );
         }
 
-        let s3_list = list_remote_files(&cfg, &s3_target).await.unwrap();
+        let s3_list = list_remote_files(&cfg, &s3_target, "main").await.unwrap();
         let mut s3_paths: Vec<String> = s3_list
             .into_iter()
             .filter(|i| !i.is_dir)
@@ -485,6 +515,7 @@ mod tests {
         let s3_restore = restore_from_remote_with_progress(
             &cfg,
             &s3_target,
+            "main",
             restore_dir.to_str().unwrap(),
             job_ctrl.clone(),
             |_| {},
@@ -500,8 +531,15 @@ mod tests {
         let remote_device_dir = root.join("remote_device");
         fs::create_dir_all(&remote_device_dir).unwrap();
         fs::write(remote_device_dir.join("其他电脑新增.txt"), "FROM_REMOTE_PC_777").unwrap();
-        let remote_push_cfg = AppConfig {
+        let remote_push_folder = SyncFolder {
+            id: "remote_1".into(),
+            name: "异地目录".into(),
             local_dir: remote_device_dir.to_string_lossy().to_string(),
+            remote_subdir: "main".into(),
+            ..Default::default()
+        };
+        let remote_push_cfg = AppConfig {
+            folders: vec![remote_push_folder.clone()],
             ..cfg.clone()
         };
         let dav_copy_only = CloudTarget {
@@ -510,6 +548,7 @@ mod tests {
         };
         let push_rec = run_sync_with_progress(
             &remote_push_cfg,
+            &remote_push_folder,
             &dav_copy_only,
             "模拟异地写入",
             job_ctrl.clone(),
@@ -520,6 +559,7 @@ mod tests {
 
         let bi_1 = run_bisync_with_progress(
             &cfg,
+            &folder,
             &dav_target,
             &data_dir,
             "首次双向对齐",
@@ -532,11 +572,12 @@ mod tests {
             fs::read_to_string(local_src.join("其他电脑新增.txt")).unwrap(),
             "FROM_REMOTE_PC_777"
         );
-        assert!(data_dir.join("bisync").join("dav1").is_dir());
+        assert!(data_dir.join("bisync").join("dav1_folder_1").is_dir());
 
         fs::write(local_src.join("本机新文件.txt"), "LOCAL_SECOND_ADD_888").unwrap();
         let bi_2 = run_bisync_with_progress(
             &cfg,
+            &folder,
             &dav_target,
             &data_dir,
             "增量双向对齐",
@@ -545,7 +586,7 @@ mod tests {
         )
         .await;
         assert_eq!(bi_2.status, "success", "second bisync failed: {:?}", bi_2);
-        let dav_listed = list_remote_files(&cfg, &dav_target).await.unwrap();
+        let dav_listed = list_remote_files(&cfg, &dav_target, "main").await.unwrap();
         let dav_paths: Vec<String> = dav_listed
             .into_iter()
             .filter(|i| !i.is_dir)
@@ -555,7 +596,7 @@ mod tests {
         assert!(dav_paths.contains(&"其他电脑新增.txt".to_string()));
 
         fs::remove_file(local_src.join("账户密码.txt")).unwrap();
-        let arch_sync = run_sync_with_progress(&cfg, &local_target, "归档测试", job_ctrl, |_| {}).await;
+        let arch_sync = run_sync_with_progress(&cfg, &folder, &local_target, "归档测试", job_ctrl, |_| {}).await;
         assert_eq!(arch_sync.status, "success", "archive sync failed: {:?}", arch_sync);
         let mut names_before = Vec::new();
         let mut blobs_before = Vec::new();
@@ -589,7 +630,7 @@ mod tests {
             root: root.clone(),
         };
 
-        // 1. WebView2 browser arg builder preserves defaults and toggles GPU flags cleanly
+        // 低内存模式只追加必要的 WebView2 参数。
         let normal_args = build_webview_browser_args(false);
         assert!(normal_args.contains("msWebOOUI"));
         assert!(!normal_args.contains("--disable-gpu"));
@@ -598,7 +639,7 @@ mod tests {
         assert!(low_args.contains("--disable-gpu"));
         assert!(low_args.contains("--disable-gpu-compositing"));
 
-        // 2. Rclone version probe finds bundled/system binary and rejects bogus custom path
+        // 内核探测支持随程序分发的内核，并提示错误的自定义路径。
         let found_info = probe_rclone_info("");
         assert!(found_info.found, "bundled rclone should be discovered: {:?}", found_info);
         assert!(found_info.version.is_some());
@@ -607,12 +648,12 @@ mod tests {
         assert!(!missing_info.found);
         assert!(missing_info.warning.is_some());
 
-        // 3. Periodic interval math & catch-up check
+        // 检查周期关闭和到期补漏的时间边界。
         assert!(!is_periodic_sync_due(10_000, 0, 0));
         assert!(!is_periodic_sync_due(1_000, 950, 1));
         assert!(is_periodic_sync_due(1_000, 900, 1));
 
-        // 4. Unblocked autosave works even when local_dir & targets are completely empty
+        // 尚未选择文件夹和目标也可以自动保存设置。
         let (tx, mut rx) = mpsc::unbounded_channel::<EngineEvent>();
         let coord = SyncCoordinator::new(root.clone(), AppConfig::default(), tx);
         let mut partial = AppConfig::default();
@@ -630,7 +671,7 @@ mod tests {
         assert!(reloaded.webview_low_memory);
         assert_eq!(reloaded.theme, "dark");
 
-        // 5. History append + clear works
+        // 验证同步历史的追加和清空。
         let _ = append_history(
             &root,
             SyncRecord {
@@ -651,9 +692,15 @@ mod tests {
         assert!(cleared.is_empty());
         assert!(coord.load_initial_sync().1.is_empty());
 
-        // 6. Bisync manual-only + disabled one-way target emits SyncIdle without hanging
+        // 无可执行的同步任务时，仍需通知界面退出等待状态。
         let mut ready_cfg = saved_cfg;
-        ready_cfg.local_dir = root.to_string_lossy().to_string();
+        ready_cfg.folders = vec![SyncFolder {
+            id: "folder_ready".into(),
+            name: "Ready".into(),
+            local_dir: root.to_string_lossy().to_string(),
+            remote_subdir: "ready".into(),
+            ..Default::default()
+        }];
         ready_cfg.crypt_enabled = false;
         ready_cfg.targets.push(CloudTarget {
             id: "loc1".into(),
@@ -669,7 +716,7 @@ mod tests {
         ready_cfg.bisync_auto = false;
         ready_cfg.last_sync_epoch_secs = now_epoch_secs();
         let _ = coord.persist_settings(ready_cfg).await.unwrap();
-        coord.spawn_batch_sync("手动测试".into(), None, false);
+        coord.spawn_batch_sync("手动测试".into(), None, None, false);
         let mut saw_idle = false;
         while let Some(ev) = tokio::time::timeout(std::time::Duration::from_secs(3), rx.recv())
             .await
@@ -683,5 +730,159 @@ mod tests {
         }
         assert!(saw_idle, "SyncIdle must fire when no enabled target is queued");
         coord.flush_and_shutdown_blocking(None);
+    }
+
+    #[test]
+    fn normalization_isolates_all_folder_remotes() {
+        let root = scratch_dir("normalize_folders");
+        let single = normalize_config(AppConfig {
+            crypt_enabled: false,
+            targets: vec![CloudTarget {
+                id: "kept".into(),
+                protocol: "local".into(),
+                remote_dir: root.join("bak").display().to_string(),
+                ..Default::default()
+            }],
+            folders: vec![SyncFolder {
+                local_dir: root.join("Obsidian").display().to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        assert_eq!(single.folders.len(), 1);
+        assert_eq!(single.folders[0].id, "folder_1");
+        assert_eq!(single.folders[0].name, "Obsidian");
+        assert_eq!(single.folders[0].remote_subdir, "Obsidian");
+        assert!(single.is_ready());
+
+        let cfg = normalize_config(AppConfig {
+            targets: vec![CloudTarget { id: "kept".into(), ..Default::default() }],
+            folders: vec![
+                SyncFolder { id: "shared".into(), name: "Notes".into(), local_dir: root.join("notes").display().to_string(), ..Default::default() },
+                SyncFolder { id: "shared".into(), remote_subdir: " .No/tes. ".into(), target_ids: vec!["kept".into(), "missing".into(), "kept".into()], ..Default::default() },
+                SyncFolder { remote_subdir: "NOTES".into(), ..Default::default() },
+                SyncFolder { remote_subdir: "Notes-2".into(), ..Default::default() },
+                SyncFolder { id: "fallback".into(), name: "**".into(), local_dir: root.join("Apps").display().to_string(), remote_subdir: "..".into(), target_ids: vec!["removed".into()], ..Default::default() },
+            ],
+            ..Default::default()
+        });
+        let names: Vec<_> = cfg.folders.iter().map(|folder| folder.remote_subdir.as_str()).collect();
+        assert_eq!(names, ["Notes-3", "Notes", "NOTES-4", "Notes-2", "Apps"]);
+        assert_ne!(cfg.folders[0].id, cfg.folders[1].id);
+        assert_eq!(cfg.folders[1].target_ids, ["kept"]);
+        assert!(!cfg.folders[4].enabled);
+        assert_eq!(normalize_config(cfg.clone()).folders, cfg.folders);
+    }
+
+    #[tokio::test]
+    async fn encrypted_webdav_folders_are_isolated_routed_and_restorable() {
+        let rclone_exe = find_rclone_exe().unwrap();
+        let root = scratch_dir("webdav_folders");
+        let mut guard = CleanupGuard { root: root.clone(), children: vec![] };
+        let remote = root.join("webdav");
+        let notes = root.join("notes");
+        let app = root.join("app");
+        let restore = root.join("restored");
+        for dir in [&remote, &notes, &app, &restore] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(notes.join("notes.txt"), "FIRST_FOLDER_PLAINTEXT").unwrap();
+        fs::write(app.join("app.txt"), "SECOND_FOLDER_PLAINTEXT").unwrap();
+        let address = format!("127.0.0.1:{}", free_port());
+        guard.children.push(spawn_rclone_server(&rclone_exe, &[
+            "webdav", remote.to_str().unwrap(), "--addr", &address,
+        ]));
+        wait_port(&address);
+        let primary = CloudTarget {
+            id: "primary".into(),
+            name: "主备份".into(),
+            remote_dir: "primary".into(),
+            options: BTreeMap::from([("url".into(), format!("http://{address}"))]),
+            ..Default::default()
+        };
+        let secondary = CloudTarget {
+            id: "secondary".into(),
+            name: "副备份".into(),
+            remote_dir: "secondary".into(),
+            ..primary.clone()
+        };
+        let cfg = normalize_config(AppConfig {
+            crypt_password: "local-test-key-one".into(),
+            watch_enabled: false,
+            folders: vec![
+                SyncFolder { name: "笔记".into(), local_dir: notes.display().to_string(), remote_subdir: "Notes".into(), ..Default::default() },
+                SyncFolder { name: "应用".into(), local_dir: app.display().to_string(), remote_subdir: "App".into(), target_ids: vec![primary.id.clone()], ..Default::default() },
+            ],
+            targets: vec![primary.clone(), secondary.clone()],
+            ..Default::default()
+        });
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let coord = SyncCoordinator::new(root.join("data"), cfg.clone(), tx);
+        coord.spawn_batch_sync("多目录实测".into(), None, None, false);
+        let records = tokio::time::timeout(std::time::Duration::from_secs(90), async {
+            let mut records = Vec::new();
+            loop {
+                match rx.recv().await.unwrap() {
+                    EngineEvent::SyncFinished { record, all_done, .. } => {
+                        records.push(record);
+                        if all_done { break records; }
+                    }
+                    EngineEvent::SyncIdle => panic!("多目录同步没有任务"),
+                    _ => {}
+                }
+            }
+        }).await.unwrap();
+        coord.shutdown();
+        assert_eq!(records.iter().map(|record| record.target_name.as_str()).collect::<Vec<_>>(),
+            ["笔记 → 主备份", "笔记 → 副备份", "应用 → 主备份"]);
+        assert!(records.iter().all(|record| record.status == "success"), "{records:#?}");
+        assert_encrypted_dir_has_no_plaintext(&remote, &["notes.txt", "app.txt", "Notes", "App"],
+            &["FIRST_FOLDER_PLAINTEXT", "SECOND_FOLDER_PLAINTEXT"]);
+
+        for (target, subdir, expected) in [
+            (&primary, "", vec!["App/app.txt", "Notes/notes.txt"]),
+            (&primary, "App", vec!["app.txt"]),
+            (&secondary, "", vec!["Notes/notes.txt"]),
+        ] {
+            let items = list_remote_files(&cfg, target, subdir).await.unwrap();
+            let mut files: Vec<_> = items.iter().filter(|item| !item.is_dir).map(|item| item.path.as_str()).collect();
+            files.sort_unstable();
+            assert_eq!(files, expected);
+        }
+        let record = restore_from_remote_with_progress(&cfg, &primary, "App", restore.to_str().unwrap(),
+            Arc::new(ActiveJobControl::default()), |_| {}).await;
+        assert_eq!(record.status, "success", "{record:?}");
+        assert_eq!(fs::read_to_string(restore.join("app.txt")).unwrap(), "SECOND_FOLDER_PLAINTEXT");
+        assert_eq!(fs::read_dir(&restore).unwrap().count(), 1);
+    }
+
+    #[tokio::test]
+    async fn watcher_reports_only_changed_nested_folder_with_partial_failure() {
+        let root = scratch_dir("multi_watch");
+        let outer = root.join("a");
+        let inner = outer.join("b");
+        fs::create_dir_all(&inner).unwrap();
+        let _guard = CleanupGuard { root: root.clone(), children: vec![] };
+        let (state_tx, mut state_rx) = mpsc::unbounded_channel();
+        let (trigger_tx, mut trigger_rx) = mpsc::unbounded_channel();
+        let watcher = WatcherController::start(move |event| { let _ = state_tx.send(event); },
+            move |ids| { let _ = trigger_tx.send(ids); });
+        watcher.update_config([
+            ("a", "A", outer),
+            ("b", "B", inner.clone()),
+            ("missing", "缺失", root.join("missing")),
+        ].into_iter().map(|(id, name, dir)| WatchedFolder {
+            id: id.into(), name: name.into(), local_dir: dir.display().to_string(),
+        }).collect(), true, 3);
+        let timeout = std::time::Duration::from_secs(10);
+        let initial = tokio::time::timeout(timeout, state_rx.recv()).await.unwrap().unwrap();
+        assert_eq!(initial.status, "idle");
+        assert!(initial.error.unwrap().contains("missing"));
+        fs::write(inner.join("changed.txt"), "B").unwrap();
+        let counting = tokio::time::timeout(timeout, state_rx.recv()).await.unwrap().unwrap();
+        assert_eq!(counting.status, "counting");
+        assert_eq!(counting.last_file.as_deref(), Some("[B] changed.txt"));
+        assert_eq!(tokio::time::timeout(timeout, trigger_rx.recv()).await.unwrap().unwrap(), ["b"]);
+        watcher.shutdown();
     }
 }

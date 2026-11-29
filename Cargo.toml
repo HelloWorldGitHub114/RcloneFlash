@@ -1,6 +1,6 @@
 [package]
 name = "rclone-flash"
-version = "2.1.0"
+version = "2.2.0"
 description = "轻量级跨平台 Rclone 端到端加密自动同步工具"
 authors = ["RcloneFlash"]
 edition = "2021"

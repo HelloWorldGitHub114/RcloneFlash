@@ -1,12 +1,12 @@
 use crate::config::{
     append_history, clear_history, load_history, normalize_config, save_config, trim_history,
-    AppConfig, CloudTarget, SyncRecord,
+    AppConfig, CloudTarget, SyncFolder, SyncRecord,
 };
 use crate::rclone::{
     restore_from_remote_with_progress, run_bisync_with_progress, run_sync_with_progress,
     ActiveJobControl, SyncProgressEvent,
 };
-use crate::watcher::{WatcherController, WatcherStateEvent};
+use crate::watcher::{WatchedFolder, WatcherController, WatcherStateEvent};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -56,12 +56,55 @@ pub struct SyncCoordinator {
     pub tx: mpsc::UnboundedSender<EngineEvent>,
 }
 
+fn watched_folders(cfg: &AppConfig) -> Vec<WatchedFolder> {
+    cfg.folders.iter().filter(|folder| folder.enabled && folder.is_valid()).map(|folder| WatchedFolder {
+        id: folder.id.clone(),
+        name: folder.name.clone(),
+        local_dir: folder.local_dir.clone(),
+    }).collect()
+}
+
+fn sync_queue<'a>(
+    cfg: &'a AppConfig,
+    folder_ids: Option<&[String]>,
+    single_target_id: Option<&str>,
+    force_bisync_only: bool,
+) -> Vec<(&'a SyncFolder, &'a CloudTarget, bool)> {
+    let mut queue = Vec::new();
+    let bisync = cfg.bisync_target().filter(|target| {
+        cfg.bisync_enabled && target.enabled && target.is_valid()
+    });
+    for folder in cfg.folders.iter().filter(|folder| {
+        folder.enabled && folder.is_valid() && folder_ids.is_none_or(|ids| ids.contains(&folder.id))
+    }) {
+        let primary = bisync.filter(|target| folder.matches_target(&target.id));
+        if force_bisync_only {
+            queue.extend(primary.map(|target| (folder, target, true)));
+            continue;
+        }
+        if single_target_id.is_none() && cfg.bisync_auto {
+            queue.extend(primary.map(|target| (folder, target, true)));
+        }
+        for target in cfg.targets.iter().filter(|target| {
+            target.enabled && target.is_valid() && folder.matches_target(&target.id)
+                && match single_target_id {
+                    Some(id) => target.id == id,
+                    None => !cfg.bisync_auto || primary.is_none_or(|item| item.id != target.id),
+                }
+        }) {
+            queue.push((folder, target, false));
+        }
+    }
+    queue
+}
+
 impl SyncCoordinator {
     pub fn new(
         data_dir: PathBuf,
         initial_cfg: AppConfig,
         tx: mpsc::UnboundedSender<EngineEvent>,
     ) -> Arc<Self> {
+        let initial_cfg = normalize_config(initial_cfg);
         let state_tx = tx.clone();
         let watcher_ref: Arc<std::sync::OnceLock<Arc<SyncCoordinator>>> =
             Arc::new(std::sync::OnceLock::new());
@@ -71,15 +114,15 @@ impl SyncCoordinator {
             move |ev| {
                 let _ = state_tx.send(EngineEvent::WatcherState(ev));
             },
-            move || {
+            move |changed_ids| {
                 if let Some(coord) = trigger_ref.get() {
-                    coord.spawn_batch_sync("文件变更自动同步".to_string(), None, false);
+                    coord.spawn_batch_sync("文件变更自动同步".to_string(), Some(changed_ids), None, false);
                 }
             },
         );
 
         watcher.update_config(
-            initial_cfg.local_dir.clone(),
+            watched_folders(&initial_cfg),
             initial_cfg.watch_enabled,
             initial_cfg.clamped_debounce_seconds(),
         );
@@ -111,7 +154,7 @@ impl SyncCoordinator {
                 }
                 let interval = cfg.clamped_sync_interval_minutes();
                 if is_periodic_sync_due(now_epoch_secs(), cfg.last_sync_epoch_secs, interval) {
-                    sched_coord.spawn_batch_sync("定时周期同步".to_string(), None, false);
+                    sched_coord.spawn_batch_sync("定时周期同步".to_string(), None, None, false);
                 }
             }
         });
@@ -157,7 +200,7 @@ impl SyncCoordinator {
         *self.config.lock().await = normalized.clone();
 
         self.watcher.update_config(
-            normalized.local_dir.clone(),
+            watched_folders(&normalized),
             normalized.watch_enabled,
             normalized.clamped_debounce_seconds(),
         );
@@ -177,11 +220,11 @@ impl SyncCoordinator {
                 return;
             }
             if cfg.auto_sync_on_launch {
-                me.spawn_batch_sync("软件启动自动同步".to_string(), None, false);
+                me.spawn_batch_sync("软件启动自动同步".to_string(), None, None, false);
             } else {
                 let interval = cfg.clamped_sync_interval_minutes();
                 if is_periodic_sync_due(now_epoch_secs(), cfg.last_sync_epoch_secs, interval) {
-                    me.spawn_batch_sync("定时到期补漏同步".to_string(), None, false);
+                    me.spawn_batch_sync("定时到期补漏同步".to_string(), None, None, false);
                 }
             }
         });
@@ -190,17 +233,24 @@ impl SyncCoordinator {
     pub fn spawn_batch_sync(
         self: &Arc<Self>,
         trigger: String,
+        folder_ids: Option<Vec<String>>,
         single_target_id: Option<String>,
         force_bisync_only: bool,
     ) {
         let me = self.clone();
         tokio::spawn(async move {
-            let Ok(_guard) = me.sync_lock.try_lock() else {
+            // 文件事件已从防抖队列取出，遇到同时启动的任务时等它完成。
+            let guard = if folder_ids.is_some() {
+                me.sync_lock.lock().await
+            } else if let Ok(guard) = me.sync_lock.try_lock() {
+                guard
+            } else {
                 return;
             };
 
             let cfg = me.config.lock().await.clone();
-            if !cfg.is_ready() {
+            let queue = sync_queue(&cfg, folder_ids.as_deref(), single_target_id.as_deref(), force_bisync_only);
+            if queue.is_empty() || (cfg.crypt_enabled && cfg.crypt_password.is_empty()) {
                 let _ = me.tx.send(EngineEvent::SyncIdle);
                 me.watcher.notify_sync_finished();
                 return;
@@ -209,157 +259,23 @@ impl SyncCoordinator {
             let _ = me.tx.send(EngineEvent::SyncStarted);
             me.watcher.notify_sync_started();
             let max_hist = cfg.clamped_max_history();
-            let tx_prog = &me.tx;
-
-            let mut handled_bisync_id: Option<String> = None;
-
-            if force_bisync_only {
-                let mut sent_all_done = false;
-                if let Some(target) = cfg.bisync_target() {
-                    if target.is_valid() {
-                        let record = run_bisync_with_progress(
-                            &cfg,
-                            target,
-                            &me.data_dir,
-                            &trigger,
-                            me.job_ctrl.clone(),
-                            |ev| {
-                                let _ = tx_prog.send(EngineEvent::Progress(ev));
-                            },
-                        )
-                        .await;
-                        let ok_sync = record.status == "success";
-                        let history = append_history(&me.data_dir, record.clone(), max_hist)
-                            .unwrap_or_else(|_| load_history(&me.data_dir));
-                        if ok_sync {
-                            me.mark_last_sync_now().await;
-                        }
-                        let _ = me.tx.send(EngineEvent::SyncFinished {
-                            record,
-                            history,
-                            all_done: true,
-                        });
-                        sent_all_done = true;
-                    }
-                }
-                if !sent_all_done {
-                    let _ = me.tx.send(EngineEvent::SyncIdle);
-                }
-                me.watcher.notify_sync_finished();
-                return;
-            }
-
-            if let Some(ref tid) = single_target_id {
-                let mut sent_all_done = false;
-                if let Some(target) = cfg.targets.iter().find(|t| &t.id == tid && t.is_valid()) {
-                    let record = run_sync_with_progress(
-                        &cfg,
-                        target,
-                        &trigger,
-                        me.job_ctrl.clone(),
-                        |ev| {
-                            let _ = tx_prog.send(EngineEvent::Progress(ev));
-                        },
-                    )
-                    .await;
-                    let ok_sync = record.status == "success";
-                    let history = append_history(&me.data_dir, record.clone(), max_hist)
-                        .unwrap_or_else(|_| load_history(&me.data_dir));
-                    if ok_sync {
-                        me.mark_last_sync_now().await;
-                    }
-                    let _ = me.tx.send(EngineEvent::SyncFinished {
-                        record,
-                        history,
-                        all_done: true,
-                    });
-                    sent_all_done = true;
-                }
-                if !sent_all_done {
-                    let _ = me.tx.send(EngineEvent::SyncIdle);
-                }
-                me.watcher.notify_sync_finished();
-                return;
-            }
-
             let mut any_success = false;
-            let mut sent_all_done = false;
-            if cfg.bisync_enabled && cfg.bisync_auto {
-                if let Some(target) = cfg.bisync_target() {
-                    if target.is_valid() {
-                        handled_bisync_id = Some(target.id.clone());
-                        let record = run_bisync_with_progress(
-                            &cfg,
-                            target,
-                            &me.data_dir,
-                            &format!("{trigger} · 双向主盘"),
-                            me.job_ctrl.clone(),
-                            |ev| {
-                                let _ = tx_prog.send(EngineEvent::Progress(ev));
-                            },
-                        )
-                        .await;
-                        any_success |= record.status == "success";
-                        let was_cancelled = record.status == "cancelled";
-                        let history = append_history(&me.data_dir, record.clone(), max_hist)
-                            .unwrap_or_else(|_| load_history(&me.data_dir));
-                        let has_more_targets = !was_cancelled
-                            && cfg.targets.iter().any(|t| {
-                                t.enabled
-                                    && t.is_valid()
-                                    && handled_bisync_id.as_deref() != Some(&t.id)
-                            });
-                        sent_all_done = !has_more_targets;
-                        if sent_all_done && any_success {
-                            me.mark_last_sync_now().await;
-                        }
-                        let _ = me.tx.send(EngineEvent::SyncFinished {
-                            record,
-                            history,
-                            all_done: sent_all_done,
-                        });
-                        if was_cancelled {
-                            me.watcher.notify_sync_finished();
-                            return;
-                        }
-                    }
-                }
-            }
-
-            let queue: Vec<CloudTarget> = cfg
-                .targets
-                .iter()
-                .filter(|t| {
-                    t.enabled && t.is_valid() && handled_bisync_id.as_deref() != Some(&t.id)
-                })
-                .cloned()
-                .collect();
-
-            if queue.is_empty() {
-                if !sent_all_done {
-                    let _ = me.tx.send(EngineEvent::SyncIdle);
-                }
-                me.watcher.notify_sync_finished();
-                return;
-            }
-
-            for (idx, target) in queue.iter().enumerate() {
-                let is_last = idx + 1 == queue.len();
-                let record = run_sync_with_progress(
-                    &cfg,
-                    target,
-                    &trigger,
-                    me.job_ctrl.clone(),
-                    |ev| {
-                        let _ = tx_prog.send(EngineEvent::Progress(ev));
-                    },
-                )
-                .await;
+            let on_progress = |event| {
+                let _ = me.tx.send(EngineEvent::Progress(event));
+            };
+            let queue_len = queue.len();
+            for (idx, (folder, target, is_bisync)) in queue.into_iter().enumerate() {
+                let record = if is_bisync {
+                    let reason = if force_bisync_only { trigger.clone() } else { format!("{trigger} · 双向主盘") };
+                    run_bisync_with_progress(&cfg, folder, target, &me.data_dir, &reason, me.job_ctrl.clone(), on_progress).await
+                } else {
+                    run_sync_with_progress(&cfg, folder, target, &trigger, me.job_ctrl.clone(), on_progress).await
+                };
                 any_success |= record.status == "success";
                 let was_cancelled = record.status == "cancelled";
                 let history = append_history(&me.data_dir, record.clone(), max_hist)
                     .unwrap_or_else(|_| load_history(&me.data_dir));
-                let all_done = is_last || was_cancelled;
+                let all_done = idx + 1 == queue_len || was_cancelled;
                 if all_done && any_success {
                     me.mark_last_sync_now().await;
                 }
@@ -374,10 +290,11 @@ impl SyncCoordinator {
             }
 
             me.watcher.notify_sync_finished();
+            drop(guard);
         });
     }
 
-    pub fn spawn_restore(self: &Arc<Self>, target_id: String, target_dir: String) {
+    pub fn spawn_restore(self: &Arc<Self>, target_id: String, remote_subdir: String, target_dir: String) {
         let me = self.clone();
         tokio::spawn(async move {
             let Ok(_guard) = me.sync_lock.try_lock() else {
@@ -398,6 +315,7 @@ impl SyncCoordinator {
             let record = restore_from_remote_with_progress(
                 &cfg,
                 &target,
+                &remote_subdir,
                 &target_dir,
                 me.job_ctrl.clone(),
                 |ev| {
