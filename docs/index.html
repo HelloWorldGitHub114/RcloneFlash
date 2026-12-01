@@ -1,0 +1,755 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RcloneFlash — 轻量高效的 Rclone 多盘同步、备份与加密工具</title>
+  <meta name="description" content="约 4 MB 静态单文件 Windows 同步与备份客户端：支持多文件夹防抖监听、1 双向主盘 + N 副本盘、70+ 协议直连、rclone crypt 端到端加密与关窗销毁界面进程。" />
+  <link rel="icon" type="image/png" href="./assets/icon.png" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <!-- 顶部滚动进度流光线 -->
+  <div id="scroll-progress" class="scroll-progress" aria-hidden="true"></div>
+  <!-- 极细微质感噪点层 -->
+  <div class="grain-overlay" aria-hidden="true"></div>
+
+  <!-- 悬浮磨砂胶囊导航栏 -->
+  <header class="floating-nav-wrap">
+    <nav class="floating-nav" aria-label="主导航">
+      <a class="brand" href="#top">
+        <img class="brand-icon" src="./assets/icon.png" alt="RcloneFlash" width="28" height="28" />
+        <span class="brand-name">RcloneFlash</span>
+        <span id="nav-version" class="ver-chip">v2.2.0</span>
+      </a>
+
+      <div class="nav-links">
+        <a href="#bento">同步与备份</a>
+        <a href="#memory">轻量架构</a>
+        <a href="#security">安全机制</a>
+        <a href="#compare">方案对比</a>
+        <a href="#faq">上手与问答</a>
+      </div>
+
+      <div class="nav-right">
+        <button id="btn-theme" class="icon-pill" type="button" title="切换暗夜 / 昼白主题" aria-label="切换主题">
+          <svg class="ic-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+          <svg class="ic-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+          </svg>
+        </button>
+        <a class="icon-pill" href="https://github.com/HelloWorldGitHub114/RcloneFlash" target="_blank" rel="noopener noreferrer" title="GitHub 仓库" aria-label="GitHub 仓库">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56 0-.28-.01-1.02-.02-2-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.08 11.08 0 0 1 5.8 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.42-2.7 5.39-5.27 5.68.42.36.79 1.07.79 2.16 0 1.56-.01 2.82-.01 3.2 0 .31.21.68.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/>
+          </svg>
+        </a>
+        <a class="nav-cta" href="#download">免费下载</a>
+      </div>
+    </nav>
+  </header>
+
+  <main id="top">
+    <!-- 第一幕：沉浸式粒子流场 Hero + 实时明文加密互动引擎 + 3D 预览舞台 -->
+    <section class="hero-stage">
+      <canvas id="hero-canvas" class="hero-canvas" aria-hidden="true"></canvas>
+      <div class="aurora aurora-1" aria-hidden="true"></div>
+      <div class="aurora aurora-2" aria-hidden="true"></div>
+
+      <div class="container hero-content">
+        <div class="hero-kicker reveal">
+          <span class="pulse-dot"></span>
+          <span>RUST · TAURI V2 · 零框架原生前端 · APACHE-2.0</span>
+        </div>
+
+        <h1 class="hero-headline">
+          <span class="line-reveal"><span>轻巧同步，多盘备份。</span></span>
+          <span class="line-reveal delay-1"><span class="shimmer-word">云端全程加密。</span></span>
+        </h1>
+
+        <p class="hero-sub reveal delay-2">
+          约 <strong>4.04 MB</strong> 的静态单文件桌面同步工具，直连 Rclone 70+ 网盘与移动硬盘——支持多文件夹防抖监听、1 双向主盘 + N 副本盘自动备份，本地明文编辑、云端自动加密。
+        </p>
+
+        <!-- 实时同步与加密互动预览台 -->
+        <div class="cipher-lab spotlight-card reveal delay-2" id="cipher-lab">
+          <div class="cipher-side cipher-left">
+            <div class="cipher-label">
+              <span class="mini-dot ok"></span>
+              <span>本地明文改动（自动防抖监听）</span>
+            </div>
+            <div class="cipher-input-wrap">
+              <span class="path-prefix">D:\Work\</span>
+              <input id="cipher-input" type="text" value="毕业论文终稿.docx" maxlength="36" aria-label="输入任意文件名体验同步与加密效果" />
+            </div>
+            <div class="cipher-presets">
+              <button class="preset-chip active" type="button" data-sample="毕业论文终稿.docx">毕业论文终稿.docx</button>
+              <button class="preset-chip" type="button" data-sample="Obsidian笔记/日记.md">Obsidian笔记/日记.md</button>
+              <button class="preset-chip" type="button" data-sample="应用数据/config.db">应用数据/config.db</button>
+            </div>
+          </div>
+
+          <div class="cipher-bridge" aria-hidden="true">
+            <div class="beam-track">
+              <span class="beam-spark"></span>
+              <span class="beam-spark s2"></span>
+            </div>
+            <div class="lock-core">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="4" y="11" width="16" height="10" rx="2.5"></rect>
+                <path d="M8 11V7a4 4 0 0 1 8 0v4"></path>
+              </svg>
+            </div>
+            <span class="bridge-tag">自动同步 · crypt</span>
+          </div>
+
+          <div class="cipher-side cipher-right">
+            <div class="cipher-label">
+              <span class="mini-dot accent"></span>
+              <span>加密并分发至已启用目标</span>
+            </div>
+            <div class="cipher-output" id="cipher-output" aria-live="polite">8f2k9q7v1p0m4x6c3n5t8w2j4y9d1h</div>
+            <div class="cipher-foot">
+              <div class="cipher-targets">
+                <span class="cipher-pill">✓ WebDAV 主盘</span>
+                <span class="cipher-pill">✓ S3 副本</span>
+                <span class="cipher-pill">✓ 移动硬盘</span>
+              </div>
+              <span class="cipher-note">文件名与内容全加密</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- 流光边框下载区 -->
+        <div id="download" class="cta-row reveal delay-3">
+          <a id="dl-portable" class="btn-shimmer" href="https://github.com/HelloWorldGitHub114/RcloneFlash/releases/download/v2.2.0/RcloneFlash-v2.2.0-win64-portable.zip">
+            <span class="btn-shimmer-inner">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                <polyline points="7 10 12 15 17 10"></polyline>
+                <line x1="12" y1="15" x2="12" y2="3"></line>
+              </svg>
+              <span>下载便携完整版</span>
+              <span id="dl-portable-meta" class="cta-badge">含 rclone · 29.9 MB</span>
+            </span>
+          </a>
+
+          <a id="dl-pure" class="btn-glass" href="https://github.com/HelloWorldGitHub114/RcloneFlash/releases/download/v2.2.0/RcloneFlash-v2.2.0-win64-pure.zip">
+            <span>纯净单文件版</span>
+            <span id="dl-pure-meta" class="cta-badge muted">仅主程序 · 1.7 MB</span>
+          </a>
+        </div>
+
+        <div class="hero-footnote reveal delay-3">
+          <span>Windows x86_64 静态链接（零 DLL / VC++ 依赖）</span>
+          <span class="sep">/</span>
+          <a id="release-link" href="https://github.com/HelloWorldGitHub114/RcloneFlash/releases/tag/v2.2.0" target="_blank" rel="noopener noreferrer">Release 与 SHA-256</a>
+          <span class="sep">/</span>
+          <a href="#build">Linux 源码编译</a>
+        </div>
+
+        <!-- 3D 滚动视差实机预览舞台 -->
+        <div class="stage-wrap">
+          <div class="stage-halo" aria-hidden="true"></div>
+          <div class="stage-frame" id="stage-frame">
+            <div class="stage-topbar">
+              <div class="stage-brand">
+                <img src="./assets/icon.png" alt="" width="16" height="16" />
+                <span>RcloneFlash v2.2.0</span>
+                <span class="stage-pill">实机高清界面</span>
+              </div>
+              <div class="stage-controls">
+                <span class="stage-stat">4.04 MB 单文件</span>
+                <span class="stage-stat">零黑边整页切换</span>
+                <div class="seg-switch" role="tablist" aria-label="切换预览界面主题">
+                  <button id="preview-btn-dark" class="seg-btn active" type="button" role="tab" aria-selected="true">暗夜</button>
+                  <button id="preview-btn-light" class="seg-btn" type="button" role="tab" aria-selected="false">昼白</button>
+                </div>
+              </div>
+            </div>
+            <div class="stage-screen">
+              <img id="preview-img-dark" class="stage-img active" src="./assets/preview-dark.png" alt="RcloneFlash 暗夜模式实机界面：展示多文件夹映射、主盘双向同步与多存储目标" width="1164" height="798" />
+              <img id="preview-img-light" class="stage-img" src="./assets/preview-light.png" alt="RcloneFlash 昼白模式实机界面：展示多文件夹映射、主盘双向同步与多存储目标" width="1164" height="798" loading="lazy" />
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 第二幕：同步与备份核心能力（非对称聚光灯 Bento） -->
+    <section id="bento" class="section">
+      <div class="container">
+        <div class="section-header reveal">
+          <span class="kicker">快速同步 · 多盘备份</span>
+          <h2>把多目录同步和多盘备份，做成省心的日常体验</h2>
+        </div>
+
+        <div class="bento-12">
+          <!-- 7列宽卡：多文件夹贝塞尔流光路由 -->
+          <article class="bento-card span-7 spotlight-card reveal">
+            <div class="bento-top">
+              <span class="bento-tag">原生多文件夹 × 目标路由</span>
+              <h3>分散的笔记与应用数据，各自独立映射互不打架</h3>
+              <p>每个文件夹设置独立单层「云端文件夹名映射」，并可单独指定同步目标；实时监听精准识别变动目录，绝不无脑全量重扫。</p>
+            </div>
+
+            <div class="route-viz" id="route-viz">
+              <div class="route-col">
+                <button class="route-chip active" type="button" data-route="all">
+                  <strong>Obsidian 笔记</strong>
+                  <span class="mono">D:\Work\Obsidian</span>
+                </button>
+                <button class="route-chip" type="button" data-route="app">
+                  <strong>应用数据目录</strong>
+                  <span class="mono">D:\Apps\Config</span>
+                </button>
+              </div>
+
+              <svg class="route-svg" viewBox="0 0 220 150" preserveAspectRatio="none" aria-hidden="true">
+                <path class="route-path p-obsidian p-all" d="M 0 40 C 85 40, 115 30, 220 30" />
+                <path class="route-path p-obsidian p-all" d="M 0 40 C 85 40, 115 118, 220 118" />
+                <path class="route-path p-app" d="M 0 112 C 95 112, 120 30, 220 30" />
+                <path class="route-flow p-obsidian p-all" d="M 0 40 C 85 40, 115 30, 220 30" />
+                <path class="route-flow p-obsidian p-all" d="M 0 40 C 85 40, 115 118, 220 118" />
+                <path class="route-flow p-app" d="M 0 112 C 95 112, 120 30, 220 30" />
+              </svg>
+
+              <div class="route-col">
+                <div class="route-target">
+                  <div class="rt-head"><strong>WebDAV 主盘</strong><span class="rt-badge bi">双向</span></div>
+                  <span class="mono" id="rt-dav-path">files/Obsidian/ · files/AppData/</span>
+                </div>
+                <div class="route-target">
+                  <div class="rt-head"><strong>Cloudflare R2</strong><span class="rt-badge">副本</span></div>
+                  <span class="mono" id="rt-s3-path">files/Obsidian/</span>
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <!-- 5列卡：实时防抖倒计时体验 -->
+          <article class="bento-card span-5 spotlight-card reveal">
+            <div class="bento-top">
+              <span class="bento-tag">防抖监听 × 定时补漏</span>
+              <h3>连续保存不刷接口，随时可跳过等待</h3>
+              <p>改完文件自动开启防抖倒计时，合并连续写入；定时周期与监听独立，关机错过下次启动自动补漏。</p>
+            </div>
+
+            <div class="debounce-widget">
+              <div class="ring-wrap">
+                <svg viewBox="0 0 88 88" aria-hidden="true">
+                  <circle class="ring-bg" cx="44" cy="44" r="36"></circle>
+                  <circle id="debounce-ring" class="ring-fg" cx="44" cy="44" r="36"></circle>
+                </svg>
+                <div class="ring-center">
+                  <span id="debounce-num" class="mono">18s</span>
+                </div>
+              </div>
+              <div class="debounce-info">
+                <div class="debounce-status" id="debounce-status">检测到 <strong>笔记.md</strong> 改动</div>
+                <div class="debounce-sub" id="debounce-sub">防抖合并中，结束后仅同步「Obsidian 笔记」</div>
+                <div class="debounce-btns">
+                  <button id="btn-sim-skip" class="mini-btn primary" type="button">跳过等待立即同步</button>
+                  <button id="btn-sim-edit" class="mini-btn" type="button">模拟再保存</button>
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <!-- 5列卡：真绿色免安装 + 目录透视 -->
+          <article class="bento-card span-5 spotlight-card reveal">
+            <div class="bento-top">
+              <span class="bento-tag">真绿色免安装 · 零 C 盘污染</span>
+              <h3>同级目录自洽，本机任意挪动、删掉即干净卸载</h3>
+              <p>所有运行数据收敛在程序同级 <code>rcloneflash-data/</code>，不写 C 盘 AppData、不装系统服务。</p>
+            </div>
+
+            <div class="capsule-tree">
+              <div class="capsule-nodes">
+                <button class="cap-node active" type="button" data-cap="vault"><code>rcloneflash-data/config.vault</code><span>DPAPI 密文</span></button>
+                <button class="cap-node" type="button" data-cap="bisync"><code>rcloneflash-data/bisync/</code><span>双向账本</span></button>
+                <button class="cap-node" type="button" data-cap="webview"><code>rcloneflash-data/webview2/</code><span>界面缓存隔离</span></button>
+                <button class="cap-node" type="button" data-cap="cloud"><code>云端 files/ &amp; history/</code><span>现役/归档分家</span></button>
+              </div>
+              <div class="cap-explain" id="cap-explain">
+                配置与密钥经当前 Windows 账户 DPAPI 加密，本机任意换盘符挪动目录照常读取，但别人拷去其他电脑无法解密；换新电脑时凭设置页「复制恢复指南」重建配置并一键还原云端数据。
+              </div>
+            </div>
+          </article>
+
+          <!-- 7列宽卡：四种同步策略可视化模拟器 -->
+          <article class="bento-card span-7 spotlight-card reveal">
+            <div class="bento-top">
+              <span class="bento-tag">1 双向主盘 + N 单向副本盘</span>
+              <h3>单向省空间、历史后悔药、多端双向合并全覆盖</h3>
+              <p>切换下方策略，直接看「本地改动与删除」在云端会产生什么结果。</p>
+            </div>
+
+            <div class="mode-sim">
+              <div class="mode-pills" role="tablist">
+                <button class="mode-pill active" type="button" data-mode="archive">镜像 + 历史归档</button>
+                <button class="mode-pill" type="button" data-mode="mirror">镜像同步</button>
+                <button class="mode-pill" type="button" data-mode="copy">仅增改不删</button>
+                <button class="mode-pill" type="button" data-mode="bisync">主盘双向同步</button>
+              </div>
+
+              <div class="mode-stage">
+                <div class="mode-col">
+                  <div class="mc-title">本地目录变动</div>
+                  <div class="file-chip add">+ 新增方案.md</div>
+                  <div class="file-chip mod">✎ 修改数据.xlsx</div>
+                  <div class="file-chip del">× 删除草稿.txt</div>
+                </div>
+                <div class="mode-mid-arrow" id="mode-arrow">→</div>
+                <div class="mode-col">
+                  <div class="mc-title">云端 files/ 结果</div>
+                  <div id="mode-files-out" class="mode-out">
+                    <div class="file-chip add">+ 新增方案.md</div>
+                    <div class="file-chip mod">✓ 更新为最新版数据.xlsx</div>
+                    <div class="file-chip gone">− 从现役区移出草稿.txt</div>
+                  </div>
+                </div>
+                <div class="mode-col">
+                  <div class="mc-title">云端 history/ 归档</div>
+                  <div id="mode-hist-out" class="mode-out">
+                    <div class="file-chip hist">↳ 保留旧版数据.xlsx</div>
+                    <div class="file-chip hist">↳ 保留已删草稿.txt</div>
+                  </div>
+                </div>
+              </div>
+              <div class="mode-note" id="mode-note">既保持现役目录清爽，又留好按天自动清理的旧版本后悔药（填 0 永久保留）。</div>
+            </div>
+          </article>
+        </div>
+
+        <!-- 70+ 协议无限流光跑马灯 -->
+        <div class="marquee-shell reveal">
+          <div class="marquee-head">
+            <span class="kicker">70+ 官方存储协议直连</span>
+            <p>内置常用表单、支持浏览器一键 OAuth 授权，也支持直接导入现有的 <code>rclone.conf</code></p>
+          </div>
+          <div class="marquee-mask">
+            <div class="marquee-track">
+              <span class="proto-pill">WebDAV</span>
+              <span class="proto-pill">坚果云</span>
+              <span class="proto-pill">Cloudflare R2</span>
+              <span class="proto-pill">AWS S3</span>
+              <span class="proto-pill">阿里云 OSS</span>
+              <span class="proto-pill">腾讯云 COS</span>
+              <span class="proto-pill">MinIO</span>
+              <span class="proto-pill">SFTP / SSH</span>
+              <span class="proto-pill">OneDrive (OAuth)</span>
+              <span class="proto-pill">Google Drive (OAuth)</span>
+              <span class="proto-pill">Dropbox</span>
+              <span class="proto-pill">Nextcloud</span>
+              <span class="proto-pill">Alist WebDAV</span>
+              <span class="proto-pill">本地 / 移动硬盘</span>
+              <!-- 复制一份实现无缝循环 -->
+              <span class="proto-pill" aria-hidden="true">WebDAV</span>
+              <span class="proto-pill" aria-hidden="true">坚果云</span>
+              <span class="proto-pill" aria-hidden="true">Cloudflare R2</span>
+              <span class="proto-pill" aria-hidden="true">AWS S3</span>
+              <span class="proto-pill" aria-hidden="true">阿里云 OSS</span>
+              <span class="proto-pill" aria-hidden="true">腾讯云 COS</span>
+              <span class="proto-pill" aria-hidden="true">MinIO</span>
+              <span class="proto-pill" aria-hidden="true">SFTP / SSH</span>
+              <span class="proto-pill" aria-hidden="true">OneDrive (OAuth)</span>
+              <span class="proto-pill" aria-hidden="true">Google Drive (OAuth)</span>
+              <span class="proto-pill" aria-hidden="true">Dropbox</span>
+              <span class="proto-pill" aria-hidden="true">Nextcloud</span>
+              <span class="proto-pill" aria-hidden="true">Alist WebDAV</span>
+              <span class="proto-pill" aria-hidden="true">本地 / 移动硬盘</span>
+            </div>
+            <div class="marquee-track reverse">
+              <span class="proto-pill">Backblaze B2</span>
+              <span class="proto-pill">SMB / NAS 共享</span>
+              <span class="proto-pill">ownCloud</span>
+              <span class="proto-pill">SharePoint</span>
+              <span class="proto-pill">FTP / FTPS</span>
+              <span class="proto-pill">Box</span>
+              <span class="proto-pill">pCloud</span>
+              <span class="proto-pill">MEGA</span>
+              <span class="proto-pill">Proton Drive</span>
+              <span class="proto-pill">Yandex Disk</span>
+              <span class="proto-pill">iCloud / Koofr</span>
+              <span class="proto-pill">导入 rclone.conf</span>
+              <span class="proto-pill">脱离软件可独立恢复</span>
+              <span class="proto-pill" aria-hidden="true">Backblaze B2</span>
+              <span class="proto-pill" aria-hidden="true">SMB / NAS 共享</span>
+              <span class="proto-pill" aria-hidden="true">ownCloud</span>
+              <span class="proto-pill" aria-hidden="true">SharePoint</span>
+              <span class="proto-pill" aria-hidden="true">FTP / FTPS</span>
+              <span class="proto-pill" aria-hidden="true">Box</span>
+              <span class="proto-pill" aria-hidden="true">pCloud</span>
+              <span class="proto-pill" aria-hidden="true">MEGA</span>
+              <span class="proto-pill" aria-hidden="true">Proton Drive</span>
+              <span class="proto-pill" aria-hidden="true">Yandex Disk</span>
+              <span class="proto-pill" aria-hidden="true">iCloud / Koofr</span>
+              <span class="proto-pill" aria-hidden="true">导入 rclone.conf</span>
+              <span class="proto-pill" aria-hidden="true">脱离软件可独立恢复</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 第三幕：进程生命周期与轻量机制演示 -->
+    <section id="memory" class="section">
+      <div class="container">
+        <div class="section-header reveal">
+          <span class="kicker">按需渲染 · 关窗即释</span>
+          <h2>打开顺滑操作，关窗彻底归静</h2>
+          <p>界面复用系统自带 Edge WebView2 按需渲染，支持以下三种运行状态，关闭窗口缩进托盘时主动销毁界面进程：</p>
+        </div>
+
+        <div class="lifecycle-shell spotlight-card reveal" id="rf-lifecycle">
+          <div class="lifecycle-tabs" role="tablist" aria-label="切换软件运行状态">
+            <button class="lc-tab active" type="button" data-lc="open" role="tab" aria-selected="true">
+              <span class="lc-step">01</span>
+              <span>打开主窗口（标准模式）</span>
+            </button>
+            <button class="lc-tab" type="button" data-lc="lowmem" role="tab" aria-selected="false">
+              <span class="lc-step">02</span>
+              <span>打开主窗口（网页低内存模式）</span>
+            </button>
+            <button class="lc-tab" type="button" data-lc="tray" role="tab" aria-selected="false">
+              <span class="lc-step">03</span>
+              <span>关闭窗口缩进托盘（挂机常态）</span>
+            </button>
+          </div>
+
+          <div class="lifecycle-body">
+            <div class="lifecycle-procs">
+              <div class="lc-proc core">
+                <div class="lc-proc-left">
+                  <i class="live-pulse"></i>
+                  <div>
+                    <strong>RcloneFlash.exe（Rust 守护核心）</strong>
+                    <span>负责原生文件系统监听、防抖调度、定时补漏与系统托盘</span>
+                  </div>
+                </div>
+                <span class="lc-badge ok">常驻运行</span>
+              </div>
+
+              <div class="lc-proc wv" id="lc-proc-renderer">
+                <div class="lc-proc-left">
+                  <i class="wv-dot"></i>
+                  <div>
+                    <strong>msedgewebview2.exe（WebView2 界面渲染）</strong>
+                    <span id="lc-renderer-desc">复用 Windows 自带运行时，免内嵌独立 Chromium 内核</span>
+                  </div>
+                </div>
+                <span class="lc-badge accent" id="lc-renderer-badge">按需运行</span>
+              </div>
+
+              <div class="lc-proc wv" id="lc-proc-gpu">
+                <div class="lc-proc-left">
+                  <i class="wv-dot"></i>
+                  <div>
+                    <strong>msedgewebview2.exe（WebView2 GPU 合成）</strong>
+                    <span id="lc-gpu-desc">标准模式下提供硬件加速渲染，可在设置页一键关闭</span>
+                  </div>
+                </div>
+                <span class="lc-badge accent" id="lc-gpu-badge">按需运行</span>
+              </div>
+            </div>
+
+            <div class="lifecycle-aside">
+              <div class="lc-state-pill" id="lc-state-pill">当前：界面交互态</div>
+              <h3 id="lc-title">复用系统 WebView2，免内嵌整套浏览器</h3>
+              <p id="lc-desc">打开窗口配置或查看同步历史时，界面基于系统 WebView2 与零框架 HTML/CSS/JS 运行，直接静态链接加载器，主程序保持约 4 MB 轻巧体积。</p>
+              <div class="lc-code-hint" id="lc-code-hint">
+                <code>staticVCRuntime + WebView2LoaderStatic · 0 外挂 DLL</code>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 3 项可验证的客观实测指标 -->
+        <div class="facts-strip reveal">
+          <div class="fact-card spotlight-card">
+            <div class="fact-val mono">4.04 MB</div>
+            <div class="fact-title">静态单文件主程序</div>
+            <div class="fact-sub">Windows x64 Release 实测体积（<code>4,238,336</code> 字节），随手放进任意目录即可运行</div>
+          </div>
+          <div class="fact-card spotlight-card">
+            <div class="fact-val mono">0 个</div>
+            <div class="fact-title">外挂运行库 DLL 依赖</div>
+            <div class="fact-sub"><code>dumpbin</code> 实测不依赖 <code>WebView2Loader.dll</code> 或 <code>VCRUNTIME140.dll</code></div>
+          </div>
+          <div class="fact-card spotlight-card">
+            <div class="fact-val mono">0 个</div>
+            <div class="fact-title">托盘挂机时的浏览器子进程</div>
+            <div class="fact-sub">关窗主动销毁 <code>WebviewWindow</code> 实例而非仅隐藏窗口，唤起时按需重建</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 第四幕：安全机制与使用前提 -->
+    <section id="security" class="section">
+      <div class="container">
+        <div class="section-header reveal">
+          <span class="kicker">安全机制</span>
+          <h2>端到端加密，密钥只留在你手里</h2>
+        </div>
+
+        <div class="vault-grid reveal">
+          <!-- 左侧：可交互 4 层防护盾 -->
+          <div class="vault-card good spotlight-card">
+            <div class="vault-top">
+              <span class="arena-tag ok">本地与云端保护</span>
+              <div class="shield-visual">
+                <svg viewBox="0 0 220 220" class="shield-svg" aria-hidden="true">
+                  <circle class="s-ring r4" cx="110" cy="110" r="96"></circle>
+                  <circle class="s-ring r3" cx="110" cy="110" r="74"></circle>
+                  <circle class="s-ring r2" cx="110" cy="110" r="52"></circle>
+                  <circle class="s-ring r1 active" cx="110" cy="110" r="30"></circle>
+                  <g class="s-core" transform="translate(98, 98)">
+                    <rect x="2" y="10" width="20" height="12" rx="3" fill="none" stroke="currentColor" stroke-width="2"></rect>
+                    <path d="M7 10V7a5 5 0 0 1 10 0v3" fill="none" stroke="currentColor" stroke-width="2"></path>
+                  </g>
+                </svg>
+              </div>
+            </div>
+
+            <div class="layer-list" id="layer-list">
+              <button class="layer-item active" type="button" data-layer="1">
+                <span class="layer-idx">01</span>
+                <div>
+                  <strong>云端全加密（rclone crypt）</strong>
+                  <p>文件名、目录名和文件内容都在本机加密后再上传，网盘服务商看不到任何明文。</p>
+                </div>
+              </button>
+              <button class="layer-item" type="button" data-layer="2">
+                <span class="layer-idx">02</span>
+                <div>
+                  <strong>本机凭据加密（Windows DPAPI）</strong>
+                  <p>网盘密码和加密主密码经当前 Windows 账户的 <code>CryptProtectData</code> 加密存入 <code>config.vault</code>，把目录拷到别的电脑也解不开。</p>
+                </div>
+              </button>
+              <button class="layer-item" type="button" data-layer="3">
+                <span class="layer-idx">03</span>
+                <div>
+                  <strong>不生成明文 rclone.conf</strong>
+                  <p>调用 rclone 时固定带 <code>--config NUL</code>，凭据混淆后通过环境变量传给子进程，硬盘不落盘、命令行也不暴露密码。</p>
+                </div>
+              </button>
+              <button class="layer-item" type="button" data-layer="4">
+                <span class="layer-idx">04</span>
+                <div>
+                  <strong>纯离线，脱离软件也能恢复</strong>
+                  <p>不连任何服务器、无统计上报；设置里可以复制标准 rclone 恢复步骤，以后不用本软件也能自己解密取回数据。</p>
+                </div>
+              </button>
+            </div>
+          </div>
+
+          <!-- 右侧：使用前提与限制 -->
+          <div class="vault-card boundary spotlight-card">
+            <div class="vault-top-plain">
+              <span class="arena-tag warn">使用前提与限制</span>
+            </div>
+
+            <div class="boundary-list">
+              <div class="boundary-item">
+                <h4>01 · 本地目录不加密</h4>
+                <p>为了能直接用常用软件打开编辑，本地文件夹保持明文。如果担心电脑丢了被拆硬盘，建议开启系统自带的 BitLocker。</p>
+              </div>
+              <div class="boundary-item">
+                <h4>02 · 防不住本机木马</h4>
+                <p>DPAPI 防的是别人把硬盘或目录拷走；如果电脑本身中了和当前账户同权限的病毒，它照样能读你的文件和调用 DPAPI。</p>
+              </div>
+              <div class="boundary-item">
+                <h4>03 · 主密码丢了找不回</h4>
+                <p>软件不会把密码传到任何服务器，没有找回密码功能。<strong>主密码忘了又没留恢复指南，云端密文谁都解不开</strong>。</p>
+              </div>
+              <div class="boundary-item">
+                <h4>04 · 传输加密看网盘地址</h4>
+                <p>开启 crypt 后文件内容已是密文，但登录网盘的账号密码仍走网络传输，填写 WebDAV / S3 地址时请确保使用 <code>https://</code>。</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 第五幕：清爽速览对比 + 3 步上手 + 问答 + 源码编译 -->
+    <section id="compare" class="section">
+      <div class="container">
+        <div class="section-header reveal">
+          <span class="kicker">一眼看懂差异</span>
+          <h2>为什么选 RcloneFlash？</h2>
+        </div>
+
+        <div class="compare-shell spotlight-card reveal">
+          <table class="compare-table">
+            <thead>
+              <tr>
+                <th>维度</th>
+                <th class="col-rf">RcloneFlash</th>
+                <th>rclone 命令行脚本</th>
+                <th>官方网盘客户端</th>
+                <th>重型 Electron 客户端</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>端到端加密</td>
+                <td class="col-rf"><span class="chk">✓</span> 文件名 / 目录名 / 内容全加密</td>
+                <td>需手动配 crypt 与掩码</td>
+                <td>多数云端明文可见</td>
+                <td>视工具而定</td>
+              </tr>
+              <tr>
+                <td>后台驻留机制</td>
+                <td class="col-rf"><span class="chk">✓</span> 关窗主动销毁界面进程，仅留 Rust 守护</td>
+                <td>无内置常驻监听</td>
+                <td>常驻多进程与壳扩展</td>
+                <td>常见为隐藏窗口，渲染进程仍常驻</td>
+              </tr>
+              <tr>
+                <td>多目录与多盘</td>
+                <td class="col-rf"><span class="chk">✓</span> 多目录映射 + 1 主盘双向 + N 副本</td>
+                <td>需手写锁与多条脚本</td>
+                <td>绑定单一云盘</td>
+                <td>大多不支持跨盘编排</td>
+              </tr>
+              <tr>
+                <td>系统盘清洁度</td>
+                <td class="col-rf"><span class="chk">✓</span> 数据收敛同级目录，不乱写 AppData / 主目录</td>
+                <td>默认写入用户目录明文配置</td>
+                <td>写满 AppData 与壳扩展</td>
+                <td>缓存散落系统盘</td>
+              </tr>
+              <tr>
+                <td>上手与换机恢复</td>
+                <td class="col-rf"><span class="chk">✓</span> 内置大白话指南 + 恢复指引</td>
+                <td>命令行门槛高</td>
+                <td>迁移网盘成本高</td>
+                <td>偏运维向术语多</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- 三步上手时间线 -->
+        <div id="faq" class="steps-wrap reveal">
+          <div class="step-pill-card spotlight-card">
+            <span class="step-n">01</span>
+            <h4>添加同步文件夹</h4>
+            <p>点「+ 添加文件夹」选定本地路径，确认「云端文件夹名映射」，备注名留空即可自动对齐。</p>
+          </div>
+          <div class="step-pill-card spotlight-card">
+            <span class="step-n">02</span>
+            <h4>生成加密密码并备份指南</h4>
+            <p>在设置页一键生成主密码与可选盐值，立刻点「复制恢复指南」存一份到离线密码库。</p>
+          </div>
+          <div class="step-pill-card spotlight-card">
+            <span class="step-n">03</span>
+            <h4>连接存储目标，从此忘掉它</h4>
+            <p>添加 WebDAV / S3 / SFTP / OAuth 网盘或移动硬盘，测通保存后即自动后台防抖同步。</p>
+          </div>
+        </div>
+
+        <!-- FAQ 与 开发者构建并排 -->
+        <div class="bottom-split reveal">
+          <div class="faq-col">
+            <h3>常见疑问</h3>
+            <details class="faq-item" open>
+              <summary>为什么云端会多一层 <code>files/</code> 目录？</summary>
+              <p>为了把「现役最新文件（<code>files/</code>）」与「历史旧版本归档（<code>history/</code>）」彻底平级隔离。这样还原「全部目录」不会混入旧垃圾，定期清理过期归档也绝不会碰伤现役文件。</p>
+            </details>
+            <details class="faq-item">
+              <summary>定时周期关着，改文件 20 秒后怎么还是传了？</summary>
+              <p>实时防抖监听和定时周期是两套独立开关。默认开启的监听会在你保存后合并写入并精准同步变动目录；定时周期则用于双向主盘定期拉取远端变化、关闭监听后按点备份及关机补漏。</p>
+            </details>
+            <details class="faq-item">
+              <summary>开启加密后，本地重命名文件会重新上传吗？</summary>
+              <p>会的。为了防猜测，每个密文文件都带随机盐，重命名后无法直接按哈希复用旧密文，新文件名会重新加密上传一次，旧文件名按目标策略移除、保留或归档至 <code>history/</code>。</p>
+            </details>
+            <details class="faq-item">
+              <summary>Windows 下的 <code>config.vault</code> 绑定本机账户，换新电脑怎么迁移？</summary>
+              <p>为了防止目录被他人拷走后直接解出网盘密码与加密密钥，Windows 下的 <code>config.vault</code> 绑定了当前系统登录账户。换新电脑或重装系统时，只需按之前在设置页一键复制的「恢复指南」填回加密主密码、存储目标与目录映射，再到「云端还原」里一键解密拉回全部文件即可。</p>
+            </details>
+            <details class="faq-item">
+              <summary>便携完整版和纯净单文件版怎么选？</summary>
+              <p>电脑没装过 <code>rclone</code> 直接下<strong>便携完整版</strong>，解压即用；本机已有 <code>rclone</code>（建议 <code>v1.67+</code>）则下仅约 1.7 MB 压缩包的<strong>纯净单文件版</strong>。</p>
+            </details>
+          </div>
+
+          <div id="build" class="terminal-col">
+            <h3>从源码构建 &amp; 跑完整测试</h3>
+            <div class="terminal-card spotlight-card">
+              <div class="term-bar">
+                <span class="t-dot r"></span>
+                <span class="t-dot y"></span>
+                <span class="t-dot g"></span>
+                <span class="term-title">Windows / Linux · Rust 1.80+</span>
+                <button id="btn-copy-cmd" class="mini-btn" type="button">复制</button>
+              </div>
+              <pre><code id="build-cmd"><span class="c-muted"># 克隆仓库并运行单元测试 + WebDAV/S3/SFTP/Local/Bisync 实测</span>
+git clone https://github.com/HelloWorldGitHub114/RcloneFlash.git
+cd RcloneFlash
+cargo test -- --nocapture
+
+<span class="c-muted"># 构建静态单文件 Release（Windows 产物约 4.04 MB）</span>
+cargo build --release</code></pre>
+            </div>
+            <p class="linux-note">附：源码同时兼容 Linux 自行构建（需系统安装 WebKitGTK 等依赖；Linux 下凭据以 <code>0600</code> 权限存为 <code>config.json</code>，调用 rclone 使用 <code>/dev/null</code>）。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 终幕：流光收口下载区 -->
+    <section class="finale">
+      <div class="finale-glow" aria-hidden="true"></div>
+      <div class="container finale-inner reveal">
+        <h2>把重要数据，轻巧同步，<br />加密存往每一处。</h2>
+        <p>约 4 MB 静态单文件 · 多目录自动同步与多盘备份 · 端到端全程加密</p>
+        <div class="cta-row">
+          <a id="dl-portable-bottom" class="btn-shimmer" href="https://github.com/HelloWorldGitHub114/RcloneFlash/releases/download/v2.2.0/RcloneFlash-v2.2.0-win64-portable.zip">
+            <span class="btn-shimmer-inner">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                <polyline points="7 10 12 15 17 10"></polyline>
+                <line x1="12" y1="15" x2="12" y2="3"></line>
+              </svg>
+              <span>下载便携完整版</span>
+              <span id="dl-portable-bottom-meta" class="cta-badge">含 rclone · 29.9 MB</span>
+            </span>
+          </a>
+          <a id="dl-pure-bottom" class="btn-glass" href="https://github.com/HelloWorldGitHub114/RcloneFlash/releases/download/v2.2.0/RcloneFlash-v2.2.0-win64-pure.zip">
+            <span>纯净单文件版</span>
+            <span id="dl-pure-bottom-meta" class="cta-badge muted">仅主程序 · 1.7 MB</span>
+          </a>
+        </div>
+        <div class="hero-footnote">
+          <a href="https://github.com/HelloWorldGitHub114/RcloneFlash" target="_blank" rel="noopener noreferrer">前往 GitHub 仓库</a>
+          <span class="sep">/</span>
+          <a id="release-link-bottom" href="https://github.com/HelloWorldGitHub114/RcloneFlash/releases/tag/v2.2.0" target="_blank" rel="noopener noreferrer">查看 Release 与 SHA-256</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-row">
+      <div class="f-brand">
+        <img src="./assets/icon.png" alt="" width="20" height="20" />
+        <span>RcloneFlash</span>
+        <span class="sep">·</span>
+        <a href="https://github.com/HelloWorldGitHub114/RcloneFlash/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">Apache-2.0</a>
+      </div>
+      <div class="f-meta">
+        <span>驱动内核：<a href="https://rclone.org/" target="_blank" rel="noopener noreferrer">rclone</a> (MIT) &amp; <a href="https://v2.tauri.app/" target="_blank" rel="noopener noreferrer">Tauri v2</a> · 零框架纯静态构建</span>
+      </div>
+    </div>
+  </footer>
+
+  <script src="./app.js"></script>
+</body>
+</html>

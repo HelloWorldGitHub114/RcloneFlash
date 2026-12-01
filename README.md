@@ -12,6 +12,8 @@
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux-6366F1?style=flat-square)](#从源码构建)
 [![License](https://img.shields.io/badge/License-Apache--2.0-0F9F6E?style=flat-square)](LICENSE)
 
+[项目官网（GitHub Pages）](https://helloworldgithub114.github.io/RcloneFlash/) · [下载最新版 Release](https://github.com/HelloWorldGitHub114/RcloneFlash/releases/latest)
+
 </div>
 
 ---
@@ -54,7 +56,7 @@
   - `history.json`：最近同步记录与详细日志（条数可配）；
   - `bisync/`：主盘双向同步的快照账本与锁状态；
   - `webview2/`（或 `webview2-low/`）：完全隔离的界面运行时数据目录，不污染用户 `C:` 盘 `AppData`。
-- 整体移动目录即可迁移配置，删除目录即可彻底清理，不留任何隐蔽后台服务（仅开机自启开关按需读写当前用户 `Run` 注册表项，关闭开关即干净移除）。
+- 本机任意换盘符移动目录照常运行，删除目录即可彻底清理，不留任何隐蔽后台服务（仅开机自启开关按需读写当前用户 `Run` 注册表项，关闭开关即干净移除）；因 `config.vault` 绑定当前 Windows 账户 DPAPI 防跨机窃取，换新电脑或重装系统时请凭设置页「复制恢复指南」重建配置并一键还原云端数据。
 
 ### 3. 安全性核查：它到底有多安全？（诚实说明防护与边界）
 
