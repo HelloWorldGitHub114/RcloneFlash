@@ -459,7 +459,7 @@
             <div class="lifecycle-aside">
               <div class="lc-state-pill" id="lc-state-pill">当前：界面交互态</div>
               <h3 id="lc-title">复用系统 WebView2，免内嵌整套浏览器</h3>
-              <p id="lc-desc">打开窗口配置或查看同步历史时，界面基于系统 WebView2 与零框架 HTML/CSS/JS 运行，直接静态链接加载器，主程序保持约 4 MB 轻巧体积。</p>
+              <p id="lc-desc">打开窗口配置或查看同步历史时，界面基于系统 WebView2 与零框架 HTML/CSS/JS 运行，直接静态链接加载器，主程序保持约 4.6 MB 轻巧体积。</p>
               <div class="lc-code-hint" id="lc-code-hint">
                 <code>staticVCRuntime + WebView2LoaderStatic · 0 外挂 DLL</code>
               </div>
@@ -681,55 +681,69 @@
           </div>
         </div>
 
-        <!-- FAQ 与 开发者构建并排 -->
-        <div class="bottom-split reveal">
-          <div class="faq-col">
+        <!-- 常见疑问（单列全宽手风琴，展开不留空洞） -->
+        <div class="faq-block reveal">
+          <div class="sub-block-head">
             <h3>常见疑问</h3>
+            <span class="sub-block-hint">点击任意问题展开说明</span>
+          </div>
+          <div class="faq-list">
             <details class="faq-item" open>
-              <summary>为什么云端会分成 <code>sync/</code>、<code>storage/</code>、<code>history/</code> 三个目录？</summary>
+              <summary><span class="faq-q">为什么云端会分成 <code>sync/</code>、<code>storage/</code>、<code>history/</code> 三个目录？</span></summary>
               <p>为了把「自动同步目录（<code>sync/</code>）」「手动加密仓库（<code>storage/</code>）」与「回收站（<code>history/</code>）」彻底平级隔离。仓库区可自由上传、新建文件夹、勾选下载和删除，不会与自动同步打架；定期清理回收站也不会碰伤同步和仓库里的现役文件。</p>
             </details>
             <details class="faq-item">
-              <summary>定时周期关着，改文件 20 秒后怎么还是传了？</summary>
+              <summary><span class="faq-q">定时周期关着，改文件 20 秒后怎么还是传了？</span></summary>
               <p>实时防抖监听和定时周期是两套独立开关。默认开启的监听会在你保存后合并写入并精准同步变动目录；定时周期则用于双向主盘定期拉取远端变化、关闭监听后按点备份及关机补漏。</p>
             </details>
             <details class="faq-item">
-              <summary>开启加密后，本地重命名文件会重新上传吗？</summary>
+              <summary><span class="faq-q">开启加密后，本地重命名文件会重新上传吗？</span></summary>
               <p>会的。为了防猜测，每个密文文件都带随机盐，重命名后无法直接按哈希复用旧密文，新文件名会重新加密上传一次，旧文件名按目标策略移除、保留或归档至 <code>history/</code>。</p>
             </details>
             <details class="faq-item">
-              <summary>Windows 下的 <code>config.vault</code> 绑定本机账户，换新电脑怎么迁移？</summary>
+              <summary><span class="faq-q">Windows 下的 <code>config.vault</code> 绑定本机账户，换新电脑怎么迁移？</span></summary>
               <p>为了防止目录被他人拷走后直接解出网盘密码与加密密钥，Windows 下的 <code>config.vault</code> 绑定了当前系统登录账户。换新电脑或重装系统时，可以在旧电脑设置页导出独立口令加密的 <code>.rfcfg</code> 配置包（Argon2id + ChaCha20-Poly1305，跨 Windows / Linux 通用），到新电脑导入后逐个勾选目标与文件夹、就地重选本机路径，再到顶栏「云盘」里下载回文件即可；也支持凭「恢复指南」配合原版 rclone 手动恢复。</p>
             </details>
             <details class="faq-item">
-              <summary>回收站里的旧文件能直接还原回网盘吗？只想同步某几个子文件夹怎么办？</summary>
+              <summary><span class="faq-q">回收站里的旧文件能直接还原回网盘吗？只想同步某几个子文件夹怎么办？</span></summary>
               <p>都可以。在顶栏「云盘 → 回收站」进入对应时间戳目录，勾选文件或文件夹点「还原已选到网盘」即可通过服务端移动原位恢复（若原位已有新版，新版会自动归档到新时间戳，零丢失），也支持手动「彻底删除」释放空间。只同步部分子目录时，在文件夹编辑页把「同步内容范围」切到「仅同步指定子目录」打钩即可。</p>
             </details>
             <details class="faq-item">
-              <summary>便携完整版和纯净单文件版怎么选？</summary>
+              <summary><span class="faq-q">便携完整版和纯净单文件版怎么选？</span></summary>
               <p>电脑没装过 <code>rclone</code> 直接下<strong>便携完整版</strong>（内置 <code>rclone v1.76.0</code>），解压即用；本机已有 <code>rclone</code>（建议 <code>v1.67+</code>）则下仅约 2.0 MB 压缩包的<strong>纯净单文件版</strong>。</p>
             </details>
           </div>
+        </div>
 
-          <div id="build" class="terminal-col">
+        <!-- 从源码构建与测试（全宽横排研发卡，左右高度自然平衡） -->
+        <div id="build" class="build-shell spotlight-card reveal">
+          <div class="build-info">
+            <span class="bento-tag">开源 · 自行编译与验证</span>
             <h3>从源码构建 &amp; 跑完整测试</h3>
-            <div class="terminal-card spotlight-card">
-              <div class="term-bar">
-                <span class="t-dot r"></span>
-                <span class="t-dot y"></span>
-                <span class="t-dot g"></span>
-                <span class="term-title">Windows / Linux · Rust 1.80+</span>
-                <button id="btn-copy-cmd" class="mini-btn" type="button">复制</button>
-              </div>
-              <pre><code id="build-cmd"><span class="c-muted"># 克隆仓库并运行单元测试 + WebDAV/S3/SFTP/Local/Bisync 实测</span>
+            <p class="build-desc">所有同步引擎、加密凭据存储与前端界面完全开源，支持本地运行完整单元测试与跨协议集成实测，或直接编译静态单文件产物。</p>
+            <div class="build-chips">
+              <span class="build-chip">Rust 1.80+</span>
+              <span class="build-chip">Tauri v2</span>
+              <span class="build-chip">Windows / Linux</span>
+            </div>
+            <p class="linux-note">Linux 自行构建需安装 WebKitGTK 等系统依赖；凭据以 <code>0600</code> 权限存为 <code>config.json</code>，调用 rclone 使用 <code>/dev/null</code>。</p>
+          </div>
+
+          <div class="terminal-card">
+            <div class="term-bar">
+              <span class="t-dot r"></span>
+              <span class="t-dot y"></span>
+              <span class="t-dot g"></span>
+              <span class="term-title">Windows / Linux · Rust 1.80+</span>
+              <button id="btn-copy-cmd" class="mini-btn" type="button">复制</button>
+            </div>
+            <pre><code id="build-cmd"><span class="c-muted"># 克隆仓库并运行单元测试 + WebDAV/S3/SFTP/Local/Bisync 实测</span>
 git clone https://github.com/HelloWorldGitHub114/RcloneFlash.git
 cd RcloneFlash
 cargo test -- --nocapture
 
 <span class="c-muted"># 构建静态单文件 Release（Windows 产物约 4.61 MB）</span>
 cargo build --release</code></pre>
-            </div>
-            <p class="linux-note">附：源码同时兼容 Linux 自行构建（需系统安装 WebKitGTK 等依赖；Linux 下凭据以 <code>0600</code> 权限存为 <code>config.json</code>，调用 rclone 使用 <code>/dev/null</code>）。</p>
           </div>
         </div>
       </div>
