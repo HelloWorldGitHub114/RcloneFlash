@@ -6,24 +6,34 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    use rclone_flash_lib::backup::{
+        build_backup_payload, build_import_preview, build_imported_config, export_config_to_file,
+        open_backup_bytes, probe_directory, read_and_open_backup_file, seal_backup_payload,
+        ApplyImportRequest, DirProbeStatus, ExportRequest, ImportFolderChoice, ImportMode,
+        ImportTargetChoice, TargetScope, MAX_PACKAGE_BYTES,
+    };
     use rclone_flash_lib::build_webview_browser_args;
     use rclone_flash_lib::config::{
         append_history, load_config, normalize_config, save_config, trim_history, AppConfig,
-        CloudTarget, SyncFolder, SyncMode, SyncRecord,
+        CloudTarget, SyncFolder, SyncRecord,
     };
     #[cfg(windows)]
     use rclone_flash_lib::dpapi::{protect_bytes, unprotect_bytes};
     use rclone_flash_lib::rclone::{
-        cleanup_target_history_with_age, find_rclone_exe, import_rclone_conf_file,
-        list_remote_files, load_rclone_providers, probe_rclone_info,
-        restore_from_remote_with_progress, run_bisync_with_progress, run_sync_with_progress,
-        test_target_connection, translate_error, ActiveJobControl,
+        browse_cloud_dir, create_storage_dir, delete_history_items, delete_storage_items,
+        download_cloud_items_with_progress, find_rclone_exe, import_rclone_conf_file,
+        list_remote_files, load_rclone_providers, parse_history_restore_target, probe_rclone_info,
+        prune_target_history_at, restore_from_remote_with_progress, restore_history_items,
+        run_bisync_with_progress, run_sync_with_progress, run_sync_with_progress_filtered,
+        select_expired_history_paths, test_target_connection, transfer_flags_for_target,
+        translate_error, upload_to_storage_with_progress, ActiveJobControl, CloudArea, CloudItemRef,
     };
     use rclone_flash_lib::single_instance::{acquire_or_signal, AcquireResult};
     use rclone_flash_lib::sync_engine::{
-        is_periodic_sync_due, now_epoch_secs, EngineEvent, SyncCoordinator,
+        compute_periodic_backoff_secs, is_periodic_sync_due, now_epoch_secs, EngineEvent,
+        SyncCoordinator,
     };
-    use rclone_flash_lib::watcher::{WatchedFolder, WatcherController};
+    use rclone_flash_lib::watcher::{FolderChangeBatch, WatchedFolder, WatcherController};
     use tokio::sync::mpsc;
     use std::collections::BTreeMap;
     use std::fs;
@@ -193,25 +203,29 @@ mod tests {
             enabled: true,
             protocol: "local".into(),
             remote_dir: r"E:\Backup\MyVault\".into(),
-            sync_mode: SyncMode::SyncArchive,
+            sync_deletions: true,
+            history_enabled: true,
+            history_retention_days: 14,
+            history_max_versions: 5,
             options: BTreeMap::new(),
+            ..CloudTarget::default()
         };
         assert_eq!(target.sanitized_remote_dir(), "E:/Backup/MyVault");
         target.protocol = "s3".into();
         target.remote_dir = "/my-bucket/Sub\\Dir/".into();
         assert_eq!(target.sanitized_remote_dir(), "my-bucket/Sub/Dir");
 
-        // 允许先保存托盘等设置，再补齐文件夹和存储目标。
+        // 允许先保存托盘和默认下载目录等设置，再补齐文件夹和存储目标。
         let minimal_tray_cfg = AppConfig {
             minimize_to_tray: true,
-            archive_retention_days: 14,
+            download_dir: r"D:\Downloads".into(),
             ..AppConfig::default()
         };
         assert!(!minimal_tray_cfg.is_ready());
         save_config(&root, &minimal_tray_cfg).unwrap();
         let reloaded_min = load_config(&root).unwrap();
         assert!(reloaded_min.minimize_to_tray);
-        assert_eq!(reloaded_min.archive_retention_days, 14);
+        assert_eq!(reloaded_min.download_dir, r"D:\Downloads");
 
         let mut cfg = AppConfig {
             folders: vec![SyncFolder {
@@ -255,10 +269,12 @@ mod tests {
 
         cfg.max_history_records = 0;
         assert_eq!(cfg.clamped_max_history(), 0);
-        cfg.archive_retention_days = 0;
-        assert_eq!(cfg.clamped_retention_days(), 0);
-        cfg.archive_retention_days = 9999;
-        assert_eq!(cfg.clamped_retention_days(), 3650);
+        cfg.targets[0].history_retention_days = 0;
+        assert_eq!(cfg.targets[0].clamped_retention_days(), 0);
+        cfg.targets[0].history_retention_days = 9999;
+        assert_eq!(cfg.targets[0].clamped_retention_days(), 3650);
+        cfg.targets[0].history_max_versions = 999;
+        assert_eq!(cfg.targets[0].clamped_max_versions(), 500);
 
         let rclone_exe = find_rclone_exe().unwrap();
         let obs = String::from_utf8(
@@ -275,16 +291,19 @@ mod tests {
         fs::write(
             &conf_path,
             format!(
-                "[my_dav]\ntype = webdav\nurl = http://127.0.0.1:9999/\nuser = alice\npass = {obs}\n\n[skip_crypt]\ntype = crypt\nremote = my_dav:secret\n"
+                "[my_dav]\ntype = webdav\nurl = http://127.0.0.1:9999/\nuser = alice\npass = {obs}\n\n[dash_dav]\ntype = webdav\nurl = http://127.0.0.1:9998/\nuser = bob\npass = -VxoaY-8EUQY50Dunc8LzxxYE_x4QQeuMljIpA\n\n[skip_crypt]\ntype = crypt\nremote = my_dav:secret\n"
             ),
         )
         .unwrap();
         let imported = import_rclone_conf_file(&conf_path).unwrap();
-        assert_eq!(imported.len(), 1);
+        assert_eq!(imported.len(), 2);
         assert_eq!(imported[0].name, "my_dav");
         assert_eq!(imported[0].protocol, "webdav");
-        assert_eq!(imported[0].sync_mode, SyncMode::SyncMirror);
+        assert!(imported[0].sync_deletions);
+        assert!(!imported[0].history_enabled);
         assert_eq!(imported[0].opt("pass"), "my_webdav_pw");
+        assert_eq!(imported[1].name, "dash_dav");
+        assert_eq!(imported[1].opt("pass"), "my_webdav_pw");
     }
 
     #[test]
@@ -403,13 +422,17 @@ mod tests {
             enabled: true,
             protocol: "webdav".into(),
             remote_dir: "FlashVault".into(),
-            sync_mode: SyncMode::SyncArchive,
+            sync_deletions: true,
+            history_enabled: true,
+            history_retention_days: 30,
+            history_max_versions: 0,
             options: BTreeMap::from([
                 ("url".into(), format!("http://{dav_addr}/")),
                 ("vendor".into(), "other".into()),
                 ("user".into(), "u_dav".into()),
                 ("pass".into(), "p_dav".into()),
             ]),
+            ..CloudTarget::default()
         };
 
         let s3_target = CloudTarget {
@@ -418,13 +441,17 @@ mod tests {
             enabled: true,
             protocol: "s3".into(),
             remote_dir: "testbucket/FlashVault".into(),
-            sync_mode: SyncMode::SyncArchive,
+            sync_deletions: true,
+            history_enabled: true,
+            history_retention_days: 30,
+            history_max_versions: 0,
             options: BTreeMap::from([
                 ("provider".into(), "Other".into()),
                 ("endpoint".into(), format!("http://{s3_addr}")),
                 ("access_key_id".into(), "ak_test_123".into()),
                 ("secret_access_key".into(), "sk_secret_456".into()),
             ]),
+            ..CloudTarget::default()
         };
 
         let sftp_target = CloudTarget {
@@ -433,13 +460,17 @@ mod tests {
             enabled: true,
             protocol: "sftp".into(),
             remote_dir: "FlashVault".into(),
-            sync_mode: SyncMode::Copy,
+            sync_deletions: false,
+            history_enabled: false,
+            history_retention_days: 0,
+            history_max_versions: 0,
             options: BTreeMap::from([
                 ("host".into(), "127.0.0.1".into()),
                 ("port".into(), sftp_port.to_string()),
                 ("user".into(), "u_sftp".into()),
                 ("pass".into(), "p_sftp".into()),
             ]),
+            ..CloudTarget::default()
         };
 
         let local_target = CloudTarget {
@@ -448,8 +479,12 @@ mod tests {
             enabled: true,
             protocol: "local".into(),
             remote_dir: local_bak_dir.to_string_lossy().to_string(),
-            sync_mode: SyncMode::SyncArchive,
+            sync_deletions: true,
+            history_enabled: true,
+            history_retention_days: 1,
+            history_max_versions: 0,
             options: BTreeMap::new(),
+            ..CloudTarget::default()
         };
 
         let cfg = AppConfig {
@@ -543,7 +578,8 @@ mod tests {
             ..cfg.clone()
         };
         let dav_copy_only = CloudTarget {
-            sync_mode: SyncMode::Copy,
+            sync_deletions: false,
+            history_enabled: false,
             ..dav_target.clone()
         };
         let push_rec = run_sync_with_progress(
@@ -604,10 +640,11 @@ mod tests {
         let count_before = blobs_before.len();
         assert!(count_before >= 4, "expected 3 live + 1 archived file, got {}", count_before);
 
-        tokio::time::sleep(std::time::Duration::from_millis(2000)).await;
-        cleanup_target_history_with_age(&cfg, &local_target, "1s")
+        let future_now = chrono::Local::now().naive_local() + chrono::Duration::days(2);
+        let pruned = prune_target_history_at(&cfg, &local_target, "main", future_now)
             .await
-            .expect("cleanup_target_history_with_age failed");
+            .expect("prune_target_history_at failed");
+        assert!(pruned >= 1, "expected at least 1 expired archive file pruned");
 
         let mut names_after = Vec::new();
         let mut blobs_after = Vec::new();
@@ -648,10 +685,15 @@ mod tests {
         assert!(!missing_info.found);
         assert!(missing_info.warning.is_some());
 
-        // 检查周期关闭和到期补漏的时间边界。
+        // 检查周期关闭、到期补漏以及失败退避策略。
         assert!(!is_periodic_sync_due(10_000, 0, 0));
         assert!(!is_periodic_sync_due(1_000, 950, 1));
         assert!(is_periodic_sync_due(1_000, 900, 1));
+        assert_eq!(compute_periodic_backoff_secs(1, true), 600);
+        assert_eq!(compute_periodic_backoff_secs(2, true), 1200);
+        assert_eq!(compute_periodic_backoff_secs(5, true), 1800);
+        assert_eq!(compute_periodic_backoff_secs(1, false), 120);
+        assert_eq!(compute_periodic_backoff_secs(4, false), 1800);
 
         // 尚未选择文件夹和目标也可以自动保存设置。
         let (tx, mut rx) = mpsc::unbounded_channel::<EngineEvent>();
@@ -708,8 +750,8 @@ mod tests {
             enabled: false,
             protocol: "local".into(),
             remote_dir: root.to_string_lossy().to_string(),
-            sync_mode: SyncMode::SyncMirror,
             options: BTreeMap::new(),
+            ..CloudTarget::default()
         });
         ready_cfg.bisync_target_id = Some("loc1".into());
         ready_cfg.bisync_enabled = true;
@@ -872,7 +914,7 @@ mod tests {
             ("b", "B", inner.clone()),
             ("missing", "缺失", root.join("missing")),
         ].into_iter().map(|(id, name, dir)| WatchedFolder {
-            id: id.into(), name: name.into(), local_dir: dir.display().to_string(),
+            id: id.into(), name: name.into(), local_dir: dir.display().to_string(), include_subdirs: vec![],
         }).collect(), true, 3);
         let timeout = std::time::Duration::from_secs(10);
         let initial = tokio::time::timeout(timeout, state_rx.recv()).await.unwrap().unwrap();
@@ -884,5 +926,1650 @@ mod tests {
         assert_eq!(counting.last_file.as_deref(), Some("[B] changed.txt"));
         assert_eq!(tokio::time::timeout(timeout, trigger_rx.recv()).await.unwrap().unwrap(), ["b"]);
         watcher.shutdown();
+    }
+
+    #[test]
+    fn backup_package_crypto_roundtrip_and_tamper_rejection() {
+        let root = scratch_dir("pkg_crypto");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let _guard = CleanupGuard {
+            children: vec![],
+            root: root.clone(),
+        };
+
+        let cfg = AppConfig {
+            rclone_path: r"C:\OldMachine\rclone.exe".into(),
+            last_sync_epoch_secs: 1_700_000_000,
+            crypt_enabled: true,
+            crypt_password: "CloudMasterPassword#1".into(),
+            crypt_salt: "CloudSalt#1".into(),
+            targets: vec![
+                CloudTarget {
+                    id: "t1".into(),
+                    name: "CloudWebDAV".into(),
+                    enabled: true,
+                    protocol: "webdav".into(),
+                    remote_dir: "RcloneFlash".into(),
+                    sync_deletions: true,
+                    history_enabled: true,
+                    history_retention_days: 15,
+                    history_max_versions: 3,
+                    options: BTreeMap::from([
+                        ("url".into(), "https://dav.example.com/dav/".into()),
+                        ("user".into(), "alice".into()),
+                        ("pass".into(), "app-secret".into()),
+                    ]),
+                    ..CloudTarget::default()
+                },
+                CloudTarget {
+                    id: "t2".into(),
+                    name: "USBDrive".into(),
+                    enabled: true,
+                    protocol: "local".into(),
+                    remote_dir: r"F:\OldDrive\Backup".into(),
+                    sync_deletions: false,
+                    history_enabled: false,
+                    history_retention_days: 0,
+                    history_max_versions: 0,
+                    options: BTreeMap::new(),
+                    ..CloudTarget::default()
+                },
+            ],
+            folders: vec![
+                SyncFolder {
+                    id: "folder_1".into(),
+                    name: "Notes".into(),
+                    local_dir: r"D:\OldPC\Notes".into(),
+                    remote_subdir: "Notes".into(),
+                    enabled: true,
+                    target_ids: vec!["t1".into()],
+                    ..SyncFolder::default()
+                },
+                SyncFolder {
+                    id: "folder_2".into(),
+                    name: "Photos".into(),
+                    local_dir: r"D:\OldPC\Photos".into(),
+                    remote_subdir: "Photos".into(),
+                    enabled: true,
+                    target_ids: vec![],
+                    ..SyncFolder::default()
+                },
+            ],
+            bisync_enabled: true,
+            bisync_target_id: Some("t1".into()),
+            bisync_auto: true,
+            debounce_seconds: 15,
+            sync_interval_minutes: 30,
+            theme: "dark".into(),
+            ..AppConfig::default()
+        };
+
+        // 1. 弱口令与非法口令拦截（下限 6 位：5 位拒绝，6 位允许）
+        let weak_req = ExportRequest {
+            path: root.join("weak.rfcfg").display().to_string(),
+            passphrase: "12345".into(),
+            include_crypt: true,
+            target_ids: vec!["t1".into()],
+            folder_ids: vec![],
+            include_preferences: false,
+            include_bisync: false,
+            include_local_paths: true,
+        };
+        assert!(export_config_to_file(&cfg, &weak_req).is_err());
+
+        let six_char_path = root.join("six.rfcfg");
+        let six_req = ExportRequest {
+            path: six_char_path.display().to_string(),
+            passphrase: "abc123".into(),
+            ..weak_req.clone()
+        };
+        assert!(export_config_to_file(&cfg, &six_req).is_ok());
+        assert!(read_and_open_backup_file(&six_char_path, "abc123").is_ok());
+
+        let blank_req = ExportRequest {
+            passphrase: "        ".into(),
+            ..weak_req.clone()
+        };
+        assert!(export_config_to_file(&cfg, &blank_req).is_err());
+
+        let ctrl_req = ExportRequest {
+            passphrase: "validpass\n123".into(),
+            ..weak_req.clone()
+        };
+        assert!(export_config_to_file(&cfg, &ctrl_req).is_err());
+
+        // 2. 选择性导出 + 不保留本地路径 + 保留首尾空格的精确口令
+        let pkg_path = root.join("selective.rfcfg");
+        let passphrase = "  My Transfer Passphrase 2026!  ";
+        let req = ExportRequest {
+            path: pkg_path.display().to_string(),
+            passphrase: passphrase.into(),
+            include_crypt: true,
+            target_ids: vec!["t1".into(), "t2".into()],
+            folder_ids: vec!["folder_1".into()],
+            include_preferences: true,
+            include_bisync: true,
+            include_local_paths: false,
+        };
+        let summary = export_config_to_file(&cfg, &req).expect("export failed");
+        assert_eq!(summary.target_count, 2);
+        assert_eq!(summary.folder_count, 1);
+        assert!(summary.included_crypt);
+        assert!(summary.included_preferences);
+        assert!(summary.included_bisync);
+
+        // 校验文件里不含明文密码或路径
+        let raw_bytes = fs::read(&pkg_path).unwrap();
+        let raw_text = String::from_utf8_lossy(&raw_bytes);
+        assert!(!raw_text.contains("CloudMasterPassword"));
+        assert!(!raw_text.contains("app-secret"));
+        assert!(!raw_text.contains("OldMachine"));
+
+        // 3. 正确口令解包，验证选择性过滤和去路径效果
+        let opened = read_and_open_backup_file(&pkg_path, passphrase).expect("decrypt failed");
+        assert!(opened.source_crypt_enabled);
+        assert!(!opened.include_local_paths);
+        assert_eq!(opened.crypt.as_ref().unwrap().password, "CloudMasterPassword#1");
+        let targets = opened.targets.as_ref().unwrap();
+        assert_eq!(targets.len(), 2);
+        assert_eq!(targets.iter().find(|t| t.id == "t2").unwrap().remote_dir, "");
+        let folders = opened.folders.as_ref().unwrap();
+        assert_eq!(folders.len(), 1);
+        assert_eq!(folders[0].local_dir, "");
+        assert_eq!(folders[0].target_scope, TargetScope::Selected(vec!["t1".into()]));
+        assert_eq!(opened.bisync.as_ref().unwrap().target_id.as_deref(), Some("t1"));
+
+        // 4. 去掉首尾空格的口令必须失败，防止静默 trim
+        let err_trim = read_and_open_backup_file(&pkg_path, passphrase.trim()).unwrap_err();
+        assert_eq!(err_trim, "口令错误或配置包已损坏");
+
+        // 5. 篡改密文与篡改头部 AAD（nonce_b64）必须失败
+        let mut env_json: serde_json::Value = serde_json::from_slice(&raw_bytes).unwrap();
+        let ct = env_json["ciphertext_b64"].as_str().unwrap().to_string();
+        let mut ct_chars: Vec<char> = ct.chars().collect();
+        ct_chars[4] = if ct_chars[4] == 'A' { 'B' } else { 'A' };
+        env_json["ciphertext_b64"] = serde_json::Value::String(ct_chars.into_iter().collect());
+        let tampered_ct = serde_json::to_vec(&env_json).unwrap();
+        assert_eq!(
+            open_backup_bytes(&tampered_ct, passphrase).unwrap_err(),
+            "口令错误或配置包已损坏"
+        );
+
+        let mut env_json2: serde_json::Value = serde_json::from_slice(&raw_bytes).unwrap();
+        let nonce_b64 = env_json2["nonce_b64"].as_str().unwrap().to_string();
+        let mut n_chars: Vec<char> = nonce_b64.chars().collect();
+        n_chars[2] = if n_chars[2] == 'A' { 'B' } else { 'A' };
+        env_json2["nonce_b64"] = serde_json::Value::String(n_chars.into_iter().collect());
+        let tampered_aad = serde_json::to_vec(&env_json2).unwrap();
+        assert!(open_backup_bytes(&tampered_aad, passphrase).is_err());
+
+        // 6. 超过 2 MiB 的恶意大文件必须直接拒绝
+        let huge = vec![b' '; MAX_PACKAGE_BYTES + 16];
+        assert!(open_backup_bytes(&huge, passphrase).unwrap_err().contains("2 MB"));
+
+        // 7. 确认 build_backup_payload + seal_backup_payload 一致性
+        let p = build_backup_payload(&cfg, &req).unwrap();
+        let sealed = seal_backup_payload(&p, passphrase).unwrap();
+        assert!(open_backup_bytes(&sealed, passphrase).is_ok());
+    }
+
+    #[test]
+    fn backup_import_merge_overwrite_and_safety_rules() {
+        let root = scratch_dir("pkg_merge");
+        let _ = fs::remove_dir_all(&root);
+        let host_dir = root.join("host_notes");
+        let empty_dir = root.join("new_empty");
+        let nonempty_dir = root.join("new_nonempty");
+        let local_tgt_dir = root.join("local_backup_target");
+        let file_not_dir = root.join("plain.txt");
+        fs::create_dir_all(&host_dir).unwrap();
+        fs::create_dir_all(&empty_dir).unwrap();
+        fs::create_dir_all(&nonempty_dir).unwrap();
+        fs::create_dir_all(&local_tgt_dir).unwrap();
+        fs::write(host_dir.join("h.txt"), "host").unwrap();
+        fs::write(nonempty_dir.join("n.txt"), "nonempty").unwrap();
+        fs::write(&file_not_dir, "not a dir").unwrap();
+        let _guard = CleanupGuard {
+            children: vec![],
+            root: root.clone(),
+        };
+
+        // 1. 目录探测状态全覆盖（含 UNC 不自动探测 & 设备路径拒绝）
+        assert_eq!(probe_directory("", false).status, DirProbeStatus::Unset);
+        assert_eq!(probe_directory(r"\\evil-server\share", false).status, DirProbeStatus::NeedsConfirm);
+        assert_eq!(probe_directory(r"\\.\C:\Windows", true).status, DirProbeStatus::Invalid);
+        assert_eq!(probe_directory("relative/dir", true).status, DirProbeStatus::Invalid);
+        assert_eq!(probe_directory(&root.join("missing").display().to_string(), true).status, DirProbeStatus::NotFound);
+        assert_eq!(probe_directory(&file_not_dir.display().to_string(), true).status, DirProbeStatus::NotDirectory);
+        assert_eq!(probe_directory(&empty_dir.display().to_string(), true).status, DirProbeStatus::Empty);
+        assert_eq!(probe_directory(&nonempty_dir.display().to_string(), true).status, DirProbeStatus::NonEmpty);
+
+        // 准备当前本机配置（含 t1 和 Notes，与包内故意撞 ID 和 subdir）
+        let current = AppConfig {
+            rclone_path: r"E:\Custom\rclone.exe".into(),
+            download_dir: r"D:\MyDownloads".into(),
+            last_sync_epoch_secs: 1_700_000_123,
+            crypt_enabled: true,
+            crypt_password: "HostPassword#1".into(),
+            crypt_salt: "HostSalt#1".into(),
+            targets: vec![CloudTarget {
+                id: "t1".into(),
+                name: "HostWebDAV".into(),
+                enabled: true,
+                protocol: "webdav".into(),
+                remote_dir: "HostRoot".into(),
+                options: BTreeMap::from([("url".into(), "https://host.example/dav".into())]),
+                ..CloudTarget::default()
+            }],
+            folders: vec![SyncFolder {
+                id: "folder_1".into(),
+                name: "本机笔记".into(),
+                local_dir: host_dir.display().to_string(),
+                remote_subdir: "Notes".into(),
+                enabled: true,
+                target_ids: vec![],
+                ..SyncFolder::default()
+            }],
+            bisync_enabled: true,
+            bisync_target_id: Some("t1".into()),
+            bisync_auto: true,
+            ..AppConfig::default()
+        };
+
+        // 准备导出包源配置
+        let source_cfg = AppConfig {
+            crypt_enabled: true,
+            crypt_password: "PkgPassword#2".into(),
+            crypt_salt: "PkgSalt#2".into(),
+            targets: vec![
+                CloudTarget {
+                    id: "t1".into(),
+                    name: "PkgWebDAV".into(),
+                    enabled: true,
+                    protocol: "webdav".into(),
+                    remote_dir: "PkgRoot".into(),
+                    options: BTreeMap::from([("url".into(), "https://pkg.example/dav".into())]),
+                    ..CloudTarget::default()
+                },
+                CloudTarget {
+                    id: "t_local".into(),
+                    name: "PkgUSB".into(),
+                    enabled: true,
+                    protocol: "local".into(),
+                    remote_dir: local_tgt_dir.display().to_string(),
+                    sync_deletions: false,
+                    options: BTreeMap::new(),
+                    ..CloudTarget::default()
+                },
+            ],
+            folders: vec![
+                SyncFolder {
+                    id: "folder_1".into(),
+                    name: "包内笔记".into(),
+                    local_dir: empty_dir.display().to_string(),
+                    remote_subdir: "notes".into(), // 大小写不同，与本机 Notes 冲突！
+                    enabled: true,
+                    target_ids: vec!["t1".into()],
+                    ..SyncFolder::default()
+                },
+                SyncFolder {
+                    id: "folder_2".into(),
+                    name: "包内全部目录".into(),
+                    local_dir: nonempty_dir.display().to_string(),
+                    remote_subdir: "AllScope".into(),
+                    enabled: true,
+                    target_ids: vec![], // TargetScope::All
+                    ..SyncFolder::default()
+                },
+            ],
+            bisync_enabled: true,
+            bisync_target_id: Some("t1".into()),
+            bisync_auto: true,
+            theme: "dark".into(),
+            ..AppConfig::default()
+        };
+
+        let payload = build_backup_payload(
+            &source_cfg,
+            &ExportRequest {
+                path: String::new(),
+                passphrase: String::new(),
+                include_crypt: true,
+                target_ids: vec!["t1".into(), "t_local".into()],
+                folder_ids: vec!["folder_1".into(), "folder_2".into()],
+                include_preferences: true,
+                include_bisync: true,
+                include_local_paths: true,
+            },
+        )
+        .unwrap();
+
+        // 预览检测：crypt 差异标记 & subdir 冲突标记
+        let preview = build_import_preview("sid1".into(), &payload, &current);
+        assert!(preview.crypt.as_ref().unwrap().differs_from_current);
+        assert!(preview.crypt.as_ref().unwrap().current_has_targets);
+        assert_eq!(preview.folders[0].subdir_conflict_with.as_deref(), Some("本机笔记"));
+
+        // 2. Merge 下 remote_subdir 撞名（大小写不敏感）必须报错阻止
+        let dup_subdir_req = ApplyImportRequest {
+            session_id: "sid1".into(),
+            mode: ImportMode::Merge,
+            import_crypt: false,
+            targets: vec![ImportTargetChoice {
+                id: "t1".into(),
+                remote_dir_override: None,
+            }],
+            folders: vec![ImportFolderChoice {
+                id: "folder_1".into(),
+                local_dir: empty_dir.display().to_string(),
+                remote_subdir: "notes".into(),
+            }],
+            import_preferences: false,
+            import_bisync: false,
+            pause_empty_folders: true,
+        };
+        assert!(build_imported_config(&current, &payload, &dup_subdir_req)
+            .err()
+            .unwrap()
+            .contains("重名"));
+
+        // 3. Selected 文件夹缺少所有指定目标时必须报错，禁止退化成 []
+        let missing_target_req = ApplyImportRequest {
+            targets: vec![],
+            folders: vec![ImportFolderChoice {
+                id: "folder_1".into(),
+                local_dir: empty_dir.display().to_string(),
+                remote_subdir: "Notes-PC2".into(),
+            }],
+            ..dup_subdir_req.clone()
+        };
+        assert!(build_imported_config(&current, &payload, &missing_target_req)
+            .err()
+            .unwrap()
+            .contains("存储目标均未勾选"));
+
+        // 4. 源目录与本地目标路径重叠必须报错阻止
+        let overlap_req = ApplyImportRequest {
+            targets: vec![
+                ImportTargetChoice {
+                    id: "t1".into(),
+                    remote_dir_override: None,
+                },
+                ImportTargetChoice {
+                    id: "t_local".into(),
+                    remote_dir_override: Some(nonempty_dir.display().to_string()),
+                },
+            ],
+            folders: vec![ImportFolderChoice {
+                id: "folder_2".into(),
+                local_dir: nonempty_dir.display().to_string(),
+                remote_subdir: "AllScope".into(),
+            }],
+            ..dup_subdir_req.clone()
+        };
+        assert!(build_imported_config(&current, &payload, &overlap_req)
+            .err()
+            .unwrap()
+            .contains("重叠"));
+
+        // 5. 正常 Merge：全新 ID + 引用重写 + AllScope 限定到新导入目标 + 空目录暂停 + 本机 bisync 不受影响
+        let merge_ok_req = ApplyImportRequest {
+            session_id: "sid1".into(),
+            mode: ImportMode::Merge,
+            import_crypt: false,
+            targets: vec![ImportTargetChoice {
+                id: "t1".into(),
+                remote_dir_override: None,
+            }],
+            folders: vec![
+                ImportFolderChoice {
+                    id: "folder_1".into(),
+                    local_dir: empty_dir.display().to_string(),
+                    remote_subdir: "Notes-PC2".into(),
+                },
+                ImportFolderChoice {
+                    id: "folder_2".into(),
+                    local_dir: nonempty_dir.display().to_string(),
+                    remote_subdir: "AllScope".into(),
+                },
+            ],
+            import_preferences: false,
+            import_bisync: true, // Merge 下忽略，保留本机 bisync
+            pause_empty_folders: true,
+        };
+        let merged = build_imported_config(&current, &payload, &merge_ok_req).expect("merge failed");
+        assert_eq!(merged.summary.imported_targets, 1);
+        assert_eq!(merged.summary.imported_folders, 2);
+        assert_eq!(merged.summary.paused_empty_folders, 1);
+        assert_eq!(merged.config.crypt_password, "HostPassword#1");
+        assert_eq!(merged.config.targets.len(), 2);
+        let new_tgt = merged.config.targets.iter().find(|t| t.name == "PkgWebDAV").unwrap();
+        assert_ne!(new_tgt.id, "t1");
+        // 本机 bisync 保持原状
+        assert!(merged.config.bisync_enabled);
+        assert_eq!(merged.config.bisync_target_id.as_deref(), Some("t1"));
+        // 空目录文件夹被自动暂停且 target_ids 重写为新 ID
+        let f_empty = merged.config.folders.iter().find(|f| f.remote_subdir == "Notes-PC2").unwrap();
+        assert!(!f_empty.enabled);
+        assert_ne!(f_empty.id, "folder_1");
+        assert_eq!(f_empty.target_ids, vec![new_tgt.id.clone()]);
+        // 非空 AllScope 文件夹保持启用，且在 Merge 下限定到本次新导入目标（不污染本机旧目标）
+        let f_all = merged.config.folders.iter().find(|f| f.remote_subdir == "AllScope").unwrap();
+        assert!(f_all.enabled);
+        assert_eq!(f_all.target_ids, vec![new_tgt.id.clone()]);
+
+        // 6. Overwrite 模式：保留本机 rclone_path、清零 last_sync、全新 ID、bisync 预选但开关关闭
+        let overwrite_req = ApplyImportRequest {
+            session_id: "sid1".into(),
+            mode: ImportMode::Overwrite,
+            import_crypt: true,
+            targets: vec![ImportTargetChoice {
+                id: "t1".into(),
+                remote_dir_override: None,
+            }],
+            folders: vec![ImportFolderChoice {
+                id: "folder_2".into(),
+                local_dir: nonempty_dir.display().to_string(),
+                remote_subdir: "AllScope".into(),
+            }],
+            import_preferences: true,
+            import_bisync: true,
+            pause_empty_folders: true,
+        };
+        let ov = build_imported_config(&current, &payload, &overwrite_req).expect("overwrite failed");
+        assert_eq!(ov.config.rclone_path, r"E:\Custom\rclone.exe");
+        assert_eq!(ov.config.download_dir, r"D:\MyDownloads");
+        assert_eq!(ov.config.last_sync_epoch_secs, 0);
+        assert_eq!(ov.config.crypt_password, "PkgPassword#2");
+        assert_eq!(ov.config.theme, "dark");
+        assert_eq!(ov.config.targets.len(), 1);
+        assert_ne!(ov.config.targets[0].id, "t1");
+        assert_eq!(ov.config.folders.len(), 1);
+        assert!(ov.config.folders[0].target_ids.is_empty());
+        assert!(ov.summary.bisync_preselected);
+        assert_eq!(ov.config.bisync_target_id.as_deref(), Some(ov.config.targets[0].id.as_str()));
+        assert!(!ov.config.bisync_enabled);
+        assert!(!ov.config.bisync_auto);
+    }
+
+    #[tokio::test]
+    async fn backup_import_respects_sync_lock_and_preserves_history() {
+        let root = scratch_dir("pkg_coord");
+        let _ = fs::remove_dir_all(&root);
+        let data_dir = root.join("data");
+        let work_dir = root.join("work");
+        fs::create_dir_all(&data_dir).unwrap();
+        fs::create_dir_all(&work_dir).unwrap();
+        fs::write(work_dir.join("a.txt"), "hello").unwrap();
+        let _guard = CleanupGuard {
+            children: vec![],
+            root: root.clone(),
+        };
+
+        for i in 0..3 {
+            let rec = SyncRecord {
+                id: format!("rec_{i}"),
+                summary: format!("sum_{i}"),
+                ..SyncRecord::default()
+            };
+            append_history(&data_dir, rec, 50).unwrap();
+        }
+
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let coord = SyncCoordinator::new(data_dir.clone(), AppConfig::default(), tx);
+        let src_cfg = AppConfig {
+            crypt_enabled: true,
+            crypt_password: "Pass#12345678".into(),
+            max_history_records: 1,
+            sync_interval_minutes: 5,
+            targets: vec![CloudTarget {
+                id: "t1".into(),
+                name: "Demo".into(),
+                enabled: true,
+                protocol: "webdav".into(),
+                remote_dir: "RcloneFlash".into(),
+                options: BTreeMap::from([("url".into(), "https://demo.example/dav".into())]),
+                ..CloudTarget::default()
+            }],
+            folders: vec![SyncFolder {
+                id: "f1".into(),
+                name: "Work".into(),
+                local_dir: work_dir.display().to_string(),
+                remote_subdir: "Work".into(),
+                enabled: true,
+                target_ids: vec![],
+                ..SyncFolder::default()
+            }],
+            ..AppConfig::default()
+        };
+        let payload = build_backup_payload(
+            &src_cfg,
+            &ExportRequest {
+                path: String::new(),
+                passphrase: String::new(),
+                include_crypt: true,
+                target_ids: vec!["t1".into()],
+                folder_ids: vec!["f1".into()],
+                include_preferences: true,
+                include_bisync: false,
+                include_local_paths: true,
+            },
+        )
+        .unwrap();
+        let req = ApplyImportRequest {
+            session_id: "s1".into(),
+            mode: ImportMode::Overwrite,
+            import_crypt: true,
+            targets: vec![ImportTargetChoice {
+                id: "t1".into(),
+                remote_dir_override: None,
+            }],
+            folders: vec![ImportFolderChoice {
+                id: "f1".into(),
+                local_dir: work_dir.display().to_string(),
+                remote_subdir: "Work".into(),
+            }],
+            import_preferences: true,
+            import_bisync: false,
+            pause_empty_folders: true,
+        };
+
+        // 1. 持有 sync_lock 时导入必须立即被拦下
+        let held = coord.sync_lock.lock().await;
+        let busy_err = coord.apply_imported_config(&payload, &req).await.unwrap_err();
+        assert!(busy_err.contains("正在执行同步或还原"));
+        drop(held);
+
+        // 2. 空闲时导入成功，刷新定时基线、增加配置代次、且不截断已有历史记录
+        let gen_before = coord.config_generation.load(Ordering::SeqCst);
+        let (saved, summary, hist) = coord.apply_imported_config(&payload, &req).await.unwrap();
+        assert_eq!(summary.imported_targets, 1);
+        assert_eq!(summary.imported_folders, 1);
+        assert_eq!(hist.len(), 3, "导入配置不应截断本机已有历史记录");
+        assert!(coord.config_generation.load(Ordering::SeqCst) > gen_before);
+        let baseline = coord.periodic_baseline_epoch.load(Ordering::SeqCst);
+        assert!(baseline > 0);
+        assert!(!is_periodic_sync_due(now_epoch_secs(), saved.last_sync_epoch_secs.max(baseline), 5));
+
+        // 3. 原子保存的配置从磁盘重新加载一致
+        let reloaded = load_config(&data_dir).unwrap();
+        assert_eq!(reloaded.crypt_password, "Pass#12345678");
+        assert_eq!(reloaded.folders.len(), 1);
+        coord.shutdown();
+    }
+
+    #[test]
+    fn history_pruning_by_archive_timestamp_and_max_versions() {
+        let now = chrono::NaiveDateTime::parse_from_str("2026-12-02_120000", "%Y-%m-%d_%H%M%S").unwrap();
+        let paths = vec![
+            "2026-10-01_090000/docs/a.txt".to_string(), // 超过 30 天（按归档时间过期）
+            "2026-11-28_100000/docs/a.txt".to_string(), // 未过期，第 3 新
+            "2026-11-30_100000/docs/a.txt".to_string(), // 未过期，第 2 新
+            "2026-12-02_110000/docs/a.txt".to_string(), // 未过期，最新
+            "2026-12-02_110000/docs/b.txt".to_string(), // 仅 1 个版本
+        ];
+
+        // 仅按天数（30天）：只删 10-01，保留 11-28 / 11-30 / 12-02
+        let by_days = select_expired_history_paths(&paths, now, 30, 0);
+        assert_eq!(by_days, vec!["2026-10-01_090000/docs/a.txt"]);
+
+        // 天数（30天）+ 单文件上限（2版）：删 10-01（过期）和 11-28（超第2版），保留 12-02、11-30 以及 b.txt
+        let by_both = select_expired_history_paths(&paths, now, 30, 2);
+        assert_eq!(
+            by_both,
+            vec![
+                "2026-10-01_090000/docs/a.txt",
+                "2026-11-28_100000/docs/a.txt",
+            ]
+        );
+
+        // 均为 0（无上限）：一个都不删
+        assert!(select_expired_history_paths(&paths, now, 0, 0).is_empty());
+    }
+
+    #[tokio::test]
+    async fn cloud_storage_browser_upload_mkdir_selective_download_and_recycle_delete() {
+        let root = scratch_dir("cloud_storage");
+        let _ = fs::remove_dir_all(&root);
+        let remote_disk = root.join("remote_disk");
+        let up_dir = root.join("upload_src");
+        let up_sub = up_dir.join("Album");
+        let dl_partial = root.join("dl_partial");
+        let dl_recycle = root.join("dl_recycle");
+        let copy_src = root.join("copy_src");
+        for d in [&remote_disk, &up_dir, &up_sub, &dl_partial, &dl_recycle, &copy_src] {
+            fs::create_dir_all(d).unwrap();
+        }
+        let _guard = CleanupGuard {
+            children: vec![],
+            root: root.clone(),
+        };
+
+        fs::write(up_dir.join("doc1.txt"), "DOC_ONE_V1").unwrap();
+        fs::write(up_dir.join("doc2.txt"), "DOC_TWO_KEEP").unwrap();
+        fs::write(up_sub.join("pic.txt"), "ALBUM_PIC_SECRET").unwrap();
+
+        // 0 个同步文件夹，纯当加密独立仓库使用
+        let target = CloudTarget {
+            id: "store1".into(),
+            name: "加密本地仓库".into(),
+            enabled: true,
+            protocol: "local".into(),
+            remote_dir: remote_disk.display().to_string(),
+            sync_deletions: false,
+            history_enabled: true,
+            history_retention_days: 30,
+            history_max_versions: 2,
+            options: BTreeMap::new(),
+            ..CloudTarget::default()
+        };
+        let cfg = AppConfig {
+            crypt_enabled: true,
+            crypt_password: "StorageVaultKey#2026".into(),
+            crypt_salt: "StorageSalt#2026".into(),
+            targets: vec![target.clone()],
+            ..AppConfig::default()
+        };
+
+        // 1. 初始仓库为空且不报错
+        assert!(browse_cloud_dir(&cfg, &target, CloudArea::Storage, "").await.unwrap().is_empty());
+
+        // 2. 新建文件夹 + 上传 2 个文件和 1 个文件夹
+        create_storage_dir(&cfg, &target, "", "Work").await.unwrap();
+        let job_ctrl = Arc::new(ActiveJobControl::default());
+        let up_rec = upload_to_storage_with_progress(
+            &cfg,
+            &target,
+            "Work",
+            &[
+                up_dir.join("doc1.txt").display().to_string(),
+                up_dir.join("doc2.txt").display().to_string(),
+                up_sub.display().to_string(),
+            ],
+            job_ctrl.clone(),
+            |_| {},
+        )
+        .await;
+        assert_eq!(up_rec.status, "success", "{up_rec:?}");
+        assert_eq!(up_rec.transferred_files, 3);
+
+        // 校验云端底层完全加密无明文
+        assert_encrypted_dir_has_no_plaintext(
+            &remote_disk,
+            &["Work", "Album", "doc1.txt", "doc2.txt", "pic.txt"],
+            &["DOC_ONE_V1", "DOC_TWO_KEEP", "ALBUM_PIC_SECRET"],
+        );
+
+        // 3. 按层懒加载浏览
+        let root_items = browse_cloud_dir(&cfg, &target, CloudArea::Storage, "").await.unwrap();
+        assert_eq!(root_items.len(), 1);
+        assert_eq!(root_items[0].name, "Work");
+        assert!(root_items[0].is_dir);
+
+        let work_items = browse_cloud_dir(&cfg, &target, CloudArea::Storage, "Work").await.unwrap();
+        let names: Vec<&str> = work_items.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names, vec!["Album", "doc1.txt", "doc2.txt"]);
+
+        // 4. 选择性部分下载：仅下载 doc1.txt 和 Album 文件夹，不下载 doc2.txt
+        let dl_rec = download_cloud_items_with_progress(
+            &cfg,
+            &target,
+            CloudArea::Storage,
+            "Work",
+            &[
+                CloudItemRef { name: "doc1.txt".into(), is_dir: false },
+                CloudItemRef { name: "Album".into(), is_dir: true },
+            ],
+            dl_partial.to_str().unwrap(),
+            job_ctrl.clone(),
+            |_| {},
+        )
+        .await;
+        assert_eq!(dl_rec.status, "success", "{dl_rec:?}");
+        assert_eq!(fs::read_to_string(dl_partial.join("doc1.txt")).unwrap(), "DOC_ONE_V1");
+        assert_eq!(fs::read_to_string(dl_partial.join("Album").join("pic.txt")).unwrap(), "ALBUM_PIC_SECRET");
+        assert!(!dl_partial.join("doc2.txt").exists(), "unselected file must not be downloaded");
+
+        // 5. 开启回收站时删除 doc1.txt：应从 storage/Work 消失，并出现在 history/storage/<stamp>/Work/doc1.txt
+        let del_cnt = delete_storage_items(
+            &cfg,
+            &target,
+            "Work",
+            &[CloudItemRef { name: "doc1.txt".into(), is_dir: false }],
+        )
+        .await
+        .unwrap();
+        assert_eq!(del_cnt, 1);
+
+        let after_del = browse_cloud_dir(&cfg, &target, CloudArea::Storage, "Work").await.unwrap();
+        assert!(!after_del.iter().any(|i| i.name == "doc1.txt"));
+
+        let hist_stamps = browse_cloud_dir(&cfg, &target, CloudArea::History, "storage").await.unwrap();
+        assert_eq!(hist_stamps.len(), 1);
+        let stamp_dir = format!("storage/{}/Work", hist_stamps[0].name);
+        let rec_dl = download_cloud_items_with_progress(
+            &cfg,
+            &target,
+            CloudArea::History,
+            &stamp_dir,
+            &[CloudItemRef { name: "doc1.txt".into(), is_dir: false }],
+            dl_recycle.to_str().unwrap(),
+            job_ctrl.clone(),
+            |_| {},
+        )
+        .await;
+        assert_eq!(rec_dl.status, "success", "{rec_dl:?}");
+        assert_eq!(fs::read_to_string(dl_recycle.join("doc1.txt")).unwrap(), "DOC_ONE_V1");
+
+        // 6. 验证「仅上传不删 + 开启回收站」，且同步目录故意叫 storage 时与 history/storage 彻底隔离不冲突
+        let copy_folder = SyncFolder {
+            id: "f_copy".into(),
+            name: "冷存目录".into(),
+            local_dir: copy_src.display().to_string(),
+            remote_subdir: "storage".into(),
+            enabled: true,
+            target_ids: vec![],
+            ..SyncFolder::default()
+        };
+        let copy_cfg = AppConfig {
+            folders: vec![copy_folder.clone()],
+            ..cfg.clone()
+        };
+        fs::write(copy_src.join("keep.txt"), "KEEP_FOREVER").unwrap();
+        fs::write(copy_src.join("ver.txt"), "VERSION_1").unwrap();
+        let r1 = run_sync_with_progress(&copy_cfg, &copy_folder, &target, "冷存首传", job_ctrl.clone(), |_| {}).await;
+        assert_eq!(r1.status, "success", "{r1:?}");
+
+        // 覆盖 ver.txt 并删除本地 keep.txt
+        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+        fs::write(copy_src.join("ver.txt"), "VERSION_2_LONGER").unwrap();
+        fs::remove_file(copy_src.join("keep.txt")).unwrap();
+        let r2 = run_sync_with_progress(&copy_cfg, &copy_folder, &target, "冷存更新", job_ctrl.clone(), |_| {}).await;
+        assert_eq!(r2.status, "success", "{r2:?}");
+
+        let sync_cold = browse_cloud_dir(&copy_cfg, &target, CloudArea::Sync, "storage").await.unwrap();
+        let cold_names: Vec<&str> = sync_cold.iter().map(|i| i.name.as_str()).collect();
+        assert!(cold_names.contains(&"keep.txt"), "copy mode must retain deleted file in sync/");
+        assert!(cold_names.contains(&"ver.txt"));
+
+        // 同步目录旧版进入 history/sync/storage/，不污染独立仓库的 history/storage/
+        let cold_hist = browse_cloud_dir(&copy_cfg, &target, CloudArea::History, "sync/storage").await.unwrap();
+        assert_eq!(cold_hist.len(), 1, "overwritten old version must be archived to history/sync/storage");
+        let storage_hist_still = browse_cloud_dir(&copy_cfg, &target, CloudArea::History, "storage").await.unwrap();
+        assert_eq!(storage_hist_still.len(), 1, "history/storage must remain isolated from sync folder named storage");
+    }
+
+    #[tokio::test]
+    async fn webdav_storage_overwrite_archive_pruning_and_permanent_delete() {
+        let rclone = find_rclone_exe().unwrap();
+        let root = scratch_dir("webdav_storage_prune");
+        let _ = fs::remove_dir_all(&root);
+        let remote_disk = root.join("webdav_root");
+        let up_dir = root.join("upload_src");
+        let dl_dir = root.join("download_out");
+        for d in [&remote_disk, &up_dir, &dl_dir] {
+            fs::create_dir_all(d).unwrap();
+        }
+
+        let port = free_port();
+        let addr = format!("127.0.0.1:{port}");
+        let mut guard = CleanupGuard {
+            children: vec![],
+            root: root.clone(),
+        };
+        let child = spawn_rclone_server(
+            &rclone,
+            &[
+                "webdav",
+                remote_disk.to_str().unwrap(),
+                "--addr",
+                &addr,
+                "--user",
+                "flash",
+                "--pass",
+                "pass1234",
+            ],
+        );
+        guard.children.push(child);
+        wait_port(&addr);
+
+        let mut opts = BTreeMap::new();
+        opts.insert("url".into(), format!("http://127.0.0.1:{port}"));
+        opts.insert("vendor".into(), "other".into());
+        opts.insert("user".into(), "flash".into());
+        opts.insert("pass".into(), "pass1234".into());
+
+        let target = CloudTarget {
+            id: "wd_store".into(),
+            name: "加密WebDAV仓库".into(),
+            enabled: true,
+            protocol: "webdav".into(),
+            remote_dir: "RcloneFlash".into(),
+            sync_deletions: false,
+            history_enabled: true,
+            history_retention_days: 30,
+            history_max_versions: 2,
+            options: opts,
+            ..CloudTarget::default()
+        };
+        let cfg = AppConfig {
+            crypt_enabled: true,
+            crypt_password: "WebdavVaultPass#2026".into(),
+            crypt_salt: "WebdavVaultSalt#2026".into(),
+            targets: vec![target.clone()],
+            ..AppConfig::default()
+        };
+
+        let job_ctrl = Arc::new(ActiveJobControl::default());
+        create_storage_dir(&cfg, &target, "", "Notes").await.unwrap();
+
+        // 连续上传 4 个不同版本：产生 3 个旧版本，按 history_max_versions = 2 物理裁剪后应只剩 V2 和 V3
+        let note_file = up_dir.join("memo.txt");
+        for (idx, body) in ["MEMO_V1_OLDEST", "MEMO_V2_KEEP", "MEMO_V3_KEEP_NEW", "MEMO_V4_LATEST_BODY"]
+            .iter()
+            .enumerate()
+        {
+            if idx > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+            }
+            fs::write(&note_file, body).unwrap();
+            let rec = upload_to_storage_with_progress(
+                &cfg,
+                &target,
+                "Notes",
+                &[note_file.display().to_string()],
+                job_ctrl.clone(),
+                |_| {},
+            )
+            .await;
+            assert_eq!(rec.status, "success", "upload v{} failed: {rec:?}", idx + 1);
+        }
+
+        // 校验 WebDAV 底层磁盘完全加密无明文
+        assert_encrypted_dir_has_no_plaintext(
+            &remote_disk,
+            &["Notes", "memo.txt"],
+            &["MEMO_V1_OLDEST", "MEMO_V2_KEEP", "MEMO_V3_KEEP_NEW", "MEMO_V4_LATEST_BODY"],
+        );
+
+        // 校验当前版本为 V4
+        let dl_cur = dl_dir.join("current");
+        let r_cur = download_cloud_items_with_progress(
+            &cfg,
+            &target,
+            CloudArea::Storage,
+            "Notes",
+            &[CloudItemRef { name: "memo.txt".into(), is_dir: false }],
+            dl_cur.to_str().unwrap(),
+            job_ctrl.clone(),
+            |_| {},
+        )
+        .await;
+        assert_eq!(r_cur.status, "success", "{r_cur:?}");
+        assert_eq!(fs::read_to_string(dl_cur.join("memo.txt")).unwrap(), "MEMO_V4_LATEST_BODY");
+
+        // 校验回收站按单文件上限 2 版自动物理裁剪，且留下的正是 V2 和 V3
+        let mut hist_stamps = browse_cloud_dir(&cfg, &target, CloudArea::History, "storage").await.unwrap();
+        hist_stamps.sort_by(|a, b| a.name.cmp(&b.name));
+        assert_eq!(
+            hist_stamps.len(),
+            2,
+            "expected history_max_versions=2 to prune oldest version, got: {:?}",
+            hist_stamps.iter().map(|i| &i.name).collect::<Vec<_>>()
+        );
+
+        let mut archived_contents = Vec::new();
+        for (i, st) in hist_stamps.iter().enumerate() {
+            let out_i = dl_dir.join(format!("hist_{i}"));
+            let r = download_cloud_items_with_progress(
+                &cfg,
+                &target,
+                CloudArea::History,
+                &format!("storage/{}/Notes", st.name),
+                &[CloudItemRef { name: "memo.txt".into(), is_dir: false }],
+                out_i.to_str().unwrap(),
+                job_ctrl.clone(),
+                |_| {},
+            )
+            .await;
+            assert_eq!(r.status, "success", "{r:?}");
+            archived_contents.push(fs::read_to_string(out_i.join("memo.txt")).unwrap());
+        }
+        assert_eq!(archived_contents, vec!["MEMO_V2_KEEP", "MEMO_V3_KEEP_NEW"]);
+
+        // 关闭回收站时执行永久删除：storage/Notes 变空且不新增回收站记录
+        let mut perm_target = target.clone();
+        perm_target.history_enabled = false;
+        let del_cnt = delete_storage_items(
+            &cfg,
+            &perm_target,
+            "Notes",
+            &[CloudItemRef { name: "memo.txt".into(), is_dir: false }],
+        )
+        .await
+        .unwrap();
+        assert_eq!(del_cnt, 1);
+        assert!(browse_cloud_dir(&cfg, &perm_target, CloudArea::Storage, "Notes").await.unwrap().is_empty());
+        let hist_after_perm = browse_cloud_dir(&cfg, &target, CloudArea::History, "storage").await.unwrap();
+        assert_eq!(hist_after_perm.len(), 2, "permanent delete must not write to history/storage");
+    }
+
+    #[test]
+    fn target_concurrency_defaults_clamping_and_flags() {
+        // 默认所有网盘统一为 2 传输 / 4 比对（包括 WebDAV）
+        let def_dav = CloudTarget {
+            protocol: "webdav".into(),
+            ..CloudTarget::default()
+        };
+        assert_eq!(def_dav.clamped_transfers(), 2);
+        assert_eq!(def_dav.clamped_checkers(), 4);
+        let flags = transfer_flags_for_target(&def_dav);
+        let t_pos = flags.iter().position(|f| f == "--transfers").unwrap();
+        let c_pos = flags.iter().position(|f| f == "--checkers").unwrap();
+        let llr_pos = flags.iter().position(|f| f == "--low-level-retries").unwrap();
+        let rs_pos = flags.iter().position(|f| f == "--retries-sleep").unwrap();
+        assert_eq!(flags[t_pos + 1], "2");
+        assert_eq!(flags[c_pos + 1], "4");
+        assert_eq!(flags[llr_pos + 1], "10");
+        assert_eq!(flags[rs_pos + 1], "3s");
+
+        // 兼容旧配置 JSON 缺失并发字段时自动采用默认 2 / 4
+        let parsed: CloudTarget = serde_json::from_str(r#"{"id":"old","protocol":"webdav"}"#).unwrap();
+        assert_eq!(parsed.transfers, 2);
+        assert_eq!(parsed.checkers, 4);
+
+        // 支持自定义（如限流调低至 1 / 2 或高速盘调高），并正确钳位越界值
+        let low = CloudTarget {
+            transfers: 1,
+            checkers: 2,
+            ..CloudTarget::default()
+        };
+        let low_flags = transfer_flags_for_target(&low);
+        assert_eq!(low_flags[low_flags.iter().position(|f| f == "--transfers").unwrap() + 1], "1");
+        assert_eq!(low_flags[low_flags.iter().position(|f| f == "--checkers").unwrap() + 1], "2");
+
+        let zero = CloudTarget {
+            transfers: 0,
+            checkers: 0,
+            ..CloudTarget::default()
+        };
+        assert_eq!(zero.clamped_transfers(), 2);
+        assert_eq!(zero.clamped_checkers(), 4);
+
+        let huge = CloudTarget {
+            transfers: 999,
+            checkers: 999,
+            ..CloudTarget::default()
+        };
+        assert_eq!(huge.clamped_transfers(), 32);
+        assert_eq!(huge.clamped_checkers(), 64);
+    }
+
+    #[tokio::test]
+    async fn history_restore_path_parsing_and_in_place_server_move() {
+        // 1. 纯路径解析规则校验
+        assert!(parse_history_restore_target("", "storage").is_err());
+        assert!(parse_history_restore_target("storage", "2026-12-03_150000").is_err());
+        assert!(parse_history_restore_target("sync/docs", "2026-12-03_150000").is_err());
+
+        let st = parse_history_restore_target("storage/2026-12-03_150000/Work/2026", "plan.md").unwrap();
+        assert_eq!(st.dest_area, CloudArea::Storage);
+        assert_eq!(st.dest_rel_path, "Work/2026/plan.md");
+        assert_eq!(st.dest_parent_rel, "Work/2026");
+        assert_eq!(st.backup_history_sub, "storage");
+
+        let sy = parse_history_restore_target("sync/important/2026-12-03_150000/sub", "a.txt").unwrap();
+        assert_eq!(sy.dest_area, CloudArea::Sync);
+        assert_eq!(sy.dest_rel_path, "important/sub/a.txt");
+        assert_eq!(sy.dest_parent_rel, "important/sub");
+        assert_eq!(sy.backup_history_sub, "sync/important");
+
+        // 2. 真实加密盘端到端：删除进回收站 -> 原位写入新版 -> 原位还原旧版（同时新版自动保护归档）+ 文件夹还原
+        let root = scratch_dir("history_restore");
+        let _ = fs::remove_dir_all(&root);
+        let remote_disk = root.join("remote_disk");
+        let up_dir = root.join("up");
+        let up_album = up_dir.join("Album");
+        let dl_dir = root.join("dl");
+        for d in [&remote_disk, &up_dir, &up_album, &dl_dir] {
+            fs::create_dir_all(d).unwrap();
+        }
+        let _guard = CleanupGuard {
+            children: vec![],
+            root: root.clone(),
+        };
+
+        let target = CloudTarget {
+            id: "hr_store".into(),
+            name: "加密还原测试盘".into(),
+            enabled: true,
+            protocol: "local".into(),
+            remote_dir: remote_disk.display().to_string(),
+            sync_deletions: false,
+            history_enabled: true,
+            history_retention_days: 30,
+            history_max_versions: 10,
+            ..CloudTarget::default()
+        };
+        let cfg = AppConfig {
+            crypt_enabled: true,
+            crypt_password: "RestoreKey#2026".into(),
+            crypt_salt: "RestoreSalt#2026".into(),
+            targets: vec![target.clone()],
+            ..AppConfig::default()
+        };
+        let job_ctrl = Arc::new(ActiveJobControl::default());
+
+        let memo = up_dir.join("memo.txt");
+        fs::write(&memo, "OLD_V1_CONTENT").unwrap();
+        fs::write(up_album.join("p1.txt"), "ALBUM_V1").unwrap();
+        let u1 = upload_to_storage_with_progress(
+            &cfg,
+            &target,
+            "Work",
+            &[memo.display().to_string(), up_album.display().to_string()],
+            job_ctrl.clone(),
+            |_| {},
+        )
+        .await;
+        assert_eq!(u1.status, "success", "{u1:?}");
+        // 在 Album 下创建一个空子目录，验证移入回收站与原位还原均能保留空子目录结构
+        create_storage_dir(&cfg, &target, "Work/Album", "empty_nested")
+            .await
+            .unwrap();
+
+        // 删除 memo.txt 与 Album 进入回收站
+        let del_cnt = delete_storage_items(
+            &cfg,
+            &target,
+            "Work",
+            &[
+                CloudItemRef { name: "memo.txt".into(), is_dir: false },
+                CloudItemRef { name: "Album".into(), is_dir: true },
+            ],
+        )
+        .await
+        .unwrap();
+        assert_eq!(del_cnt, 2);
+
+        // 原位再上传一个同名新版 memo.txt (V2)
+        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+        fs::write(&memo, "CURRENT_V2_LONGER").unwrap();
+        let u2 = upload_to_storage_with_progress(
+            &cfg,
+            &target,
+            "Work",
+            &[memo.display().to_string()],
+            job_ctrl.clone(),
+            |_| {},
+        )
+        .await;
+        assert_eq!(u2.status, "success", "{u2:?}");
+
+        // 从回收站原位还原旧版 memo.txt 和整个 Album 文件夹
+        let stamps = browse_cloud_dir(&cfg, &target, CloudArea::History, "storage").await.unwrap();
+        assert!(
+            rclone_flash_lib::rcd::active_pid() > 0,
+            "expected on-demand rclone rcd acceleration engine to be active"
+        );
+        assert_eq!(stamps.len(), 1);
+        let hist_work = format!("storage/{}/Work", stamps[0].name);
+        let res_cnt = restore_history_items(
+            &cfg,
+            &target,
+            &hist_work,
+            &[
+                CloudItemRef { name: "memo.txt".into(), is_dir: false },
+                CloudItemRef { name: "Album".into(), is_dir: true },
+            ],
+        )
+        .await
+        .unwrap();
+        assert_eq!(res_cnt, 2);
+
+        // 校验 storage/Work 下已还原回 OLD_V1_CONTENT 和 Album/p1.txt
+        let dl_after = dl_dir.join("after_restore");
+        let d_rec = download_cloud_items_with_progress(
+            &cfg,
+            &target,
+            CloudArea::Storage,
+            "Work",
+            &[],
+            dl_after.to_str().unwrap(),
+            job_ctrl.clone(),
+            |_| {},
+        )
+        .await;
+        assert_eq!(d_rec.status, "success", "{d_rec:?}");
+        assert_eq!(fs::read_to_string(dl_after.join("memo.txt")).unwrap(), "OLD_V1_CONTENT");
+        assert_eq!(fs::read_to_string(dl_after.join("Album").join("p1.txt")).unwrap(), "ALBUM_V1");
+        let album_after = browse_cloud_dir(&cfg, &target, CloudArea::Storage, "Work/Album")
+            .await
+            .unwrap();
+        assert!(
+            album_after.iter().any(|i| i.is_dir && i.name == "empty_nested"),
+            "empty subdirectory must survive recycle and restore: {album_after:?}"
+        );
+
+        // 校验被覆盖的现役新版 CURRENT_V2_LONGER 被自动保护归档到了新时间戳中，并逐字节核对内容
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        let stamps_after = browse_cloud_dir(&cfg, &target, CloudArea::History, "storage").await.unwrap();
+        let new_stamp = stamps_after
+            .iter()
+            .find(|s| s.name != stamps[0].name)
+            .expect("overwritten V2 must be safely archived to a new timestamp in history/storage")
+            .name
+            .clone();
+        let dl_archived = dl_dir.join("archived_v2");
+        let d_bak = download_cloud_items_with_progress(
+            &cfg,
+            &target,
+            CloudArea::History,
+            &format!("storage/{new_stamp}/Work"),
+            &[],
+            dl_archived.to_str().unwrap(),
+            job_ctrl.clone(),
+            |_| {},
+        )
+        .await;
+        assert_eq!(d_bak.status, "success", "{d_bak:?}");
+        assert_eq!(
+            fs::read_to_string(dl_archived.join("memo.txt")).unwrap(),
+            "CURRENT_V2_LONGER",
+            "archived overwritten file must match V2 bytes exactly"
+        );
+
+        // 验证回收站手动彻底删除：直接彻底删除该条时间戳快照目录
+        let del_hist_cnt = delete_history_items(
+            &cfg,
+            &target,
+            "storage",
+            &[CloudItemRef { name: new_stamp.clone(), is_dir: true }],
+        )
+        .await
+        .unwrap();
+        assert_eq!(del_hist_cnt, 1);
+        let stamps_final = browse_cloud_dir(&cfg, &target, CloudArea::History, "storage").await.unwrap();
+        assert!(
+            !stamps_final.iter().any(|s| s.name == new_stamp),
+            "deleted history snapshot must be permanently removed"
+        );
+    }
+
+    #[tokio::test]
+    async fn targeted_incremental_sync_and_watcher_fallback_on_delete() {
+        let root = scratch_dir("targeted_inc_sync");
+        let _ = fs::remove_dir_all(&root);
+        let src_dir = root.join("src");
+        let remote_disk = root.join("remote");
+        let dl_dir = root.join("dl");
+        for d in [
+            src_dir.join("sub1"),
+            src_dir.join("sub2"),
+            src_dir.join("sub3"),
+            remote_disk.clone(),
+            dl_dir.clone(),
+        ] {
+            fs::create_dir_all(d).unwrap();
+        }
+        let _guard = CleanupGuard {
+            children: vec![],
+            root: root.clone(),
+        };
+
+        fs::write(src_dir.join("sub1/a.txt"), "A_V1").unwrap();
+        fs::write(src_dir.join("sub2/b.txt"), "B_V1").unwrap();
+        fs::write(src_dir.join("sub3/c.txt"), "C_V1").unwrap();
+
+        let target = CloudTarget {
+            id: "inc_tgt".into(),
+            name: "精准同步测试盘".into(),
+            enabled: true,
+            protocol: "local".into(),
+            remote_dir: remote_disk.display().to_string(),
+            sync_deletions: true,
+            history_enabled: true,
+            history_retention_days: 30,
+            history_max_versions: 10,
+            ..CloudTarget::default()
+        };
+        let folder = SyncFolder {
+            id: "inc_f1".into(),
+            name: "项目库".into(),
+            local_dir: src_dir.display().to_string(),
+            remote_subdir: "proj".into(),
+            enabled: true,
+            target_ids: vec![],
+            ..SyncFolder::default()
+        };
+        let cfg = AppConfig {
+            crypt_enabled: true,
+            crypt_password: "IncPass#2026".into(),
+            crypt_salt: "IncSalt#2026".into(),
+            folders: vec![folder.clone()],
+            targets: vec![target.clone()],
+            ..AppConfig::default()
+        };
+        let job_ctrl = Arc::new(ActiveJobControl::default());
+
+        // 1. 首次全量同步
+        let r_init = run_sync_with_progress(&cfg, &folder, &target, "首次全量", job_ctrl.clone(), |_| {}).await;
+        assert_eq!(r_init.status, "success", "{r_init:?}");
+
+        // 2. 同时修改 sub1/a.txt 与 sub2/b.txt，但精准增量仅指定 sub2/b.txt
+        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+        fs::write(src_dir.join("sub1/a.txt"), "A_V2_UNSELECTED").unwrap();
+        fs::write(src_dir.join("sub2/b.txt"), "B_V2_TARGETED_LONGER").unwrap();
+        let targeted = vec!["sub2/b.txt".to_string()];
+        let r_inc = run_sync_with_progress_filtered(
+            &cfg,
+            &folder,
+            &target,
+            "文件变更自动同步",
+            Some(&targeted),
+            job_ctrl.clone(),
+            |_| {},
+        )
+        .await;
+        assert_eq!(r_inc.status, "success", "{r_inc:?}");
+        assert_eq!(r_inc.transferred_files, 1);
+
+        // 下载核验：云端 sub2/b.txt 已更新为 B_V2，未指定的 sub1/a.txt 仍为 A_V1（证明未全盘扫描）
+        let r_dl = download_cloud_items_with_progress(
+            &cfg,
+            &target,
+            CloudArea::Sync,
+            "proj",
+            &[],
+            dl_dir.to_str().unwrap(),
+            job_ctrl.clone(),
+            |_| {},
+        )
+        .await;
+        assert_eq!(r_dl.status, "success", "{r_dl:?}");
+        assert_eq!(fs::read_to_string(dl_dir.join("sub2/b.txt")).unwrap(), "B_V2_TARGETED_LONGER");
+        assert_eq!(fs::read_to_string(dl_dir.join("sub1/a.txt")).unwrap(), "A_V1");
+
+        // 3. 验证 WatcherController::start_detailed：改单文件报精准路径，删文件自动回退 None（全量）
+        let (tx_b, mut rx_b) = mpsc::unbounded_channel::<Vec<FolderChangeBatch>>();
+        let watcher = WatcherController::start_detailed(
+            |_| {},
+            move |batches, _| {
+                let _ = tx_b.send(batches);
+            },
+        );
+        watcher.update_config(
+            vec![WatchedFolder {
+                id: "inc_f1".into(),
+                name: "项目库".into(),
+                local_dir: src_dir.display().to_string(),
+                include_subdirs: vec![],
+            }],
+            true,
+            3,
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+
+        // 修改普通文件 -> 精准路径
+        fs::write(src_dir.join("sub2/b.txt"), "B_V3_WATCHER").unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        watcher.skip_pending();
+        let batch1 = tokio::time::timeout(std::time::Duration::from_secs(5), rx_b.recv())
+            .await
+            .expect("watcher file modify trigger timeout")
+            .unwrap();
+        assert_eq!(batch1.len(), 1);
+        assert_eq!(batch1[0].folder_id, "inc_f1");
+        assert_eq!(batch1[0].only_rel_paths, Some(vec!["sub2/b.txt".to_string()]));
+        watcher.notify_sync_finished();
+
+        // 在子目录新建普通文件 -> 也必须保持精准路径（不被 Windows 父目录伴随 Modify 误降级为全量）
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        fs::write(src_dir.join("sub2/brand_new.txt"), "NEW_FILE_TARGETED").unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        watcher.skip_pending();
+        let batch_new = tokio::time::timeout(std::time::Duration::from_secs(5), rx_b.recv())
+            .await
+            .expect("watcher new file trigger timeout")
+            .unwrap();
+        assert_eq!(batch_new.len(), 1);
+        assert_eq!(batch_new[0].only_rel_paths, Some(vec!["sub2/brand_new.txt".to_string()]));
+        watcher.notify_sync_finished();
+
+        // 删除文件 -> 自动回退 None 全量同步，确保绝不漏删
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        fs::remove_file(src_dir.join("sub3/c.txt")).unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        watcher.skip_pending();
+        let batch2 = tokio::time::timeout(std::time::Duration::from_secs(5), rx_b.recv())
+            .await
+            .expect("watcher file delete trigger timeout")
+            .unwrap();
+        assert_eq!(batch2.len(), 1);
+        assert_eq!(batch2[0].folder_id, "inc_f1");
+        assert_eq!(batch2[0].only_rel_paths, None, "file deletion must fall back to full sync");
+        watcher.shutdown();
+    }
+
+    #[tokio::test]
+    async fn rcd_long_alphanumeric_crypt_password_interop_and_exact_name_safety() {
+        // 1. 验证云端路径与原名不会静默 trim 空格，且拒绝歧义反斜杠
+        let spaced = parse_history_restore_target(
+            "storage/2026-12-03_150000/ Work ",
+            " report.txt",
+        )
+        .unwrap();
+        assert_eq!(spaced.dest_parent_rel, " Work ");
+        assert_eq!(spaced.dest_rel_path, " Work / report.txt");
+        assert!(
+            rclone_flash_lib::rclone::sanitize_cloud_rel_path("Work\\Sub").is_err(),
+            "backslash in cloud rel path must be rejected rather than rewritten"
+        );
+
+        // 2. 验证 24 位纯字母数字主密码与盐值在 CLI 上传/下载 与 rcd 浏览/删除/还原 间完全互通
+        let root = scratch_dir("alnum_crypt_interop");
+        let _ = fs::remove_dir_all(&root);
+        let up_dir = root.join("up");
+        let remote_disk = root.join("remote");
+        let dl_dir = root.join("dl");
+        for d in [&up_dir, &remote_disk, &dl_dir] {
+            fs::create_dir_all(d).unwrap();
+        }
+        let _guard = CleanupGuard {
+            children: vec![],
+            root: root.clone(),
+        };
+
+        let target = CloudTarget {
+            id: "alnum_tgt".into(),
+            name: "长字母数字密钥盘".into(),
+            enabled: true,
+            protocol: "local".into(),
+            remote_dir: remote_disk.display().to_string(),
+            sync_deletions: false,
+            history_enabled: true,
+            history_retention_days: 30,
+            history_max_versions: 10,
+            ..CloudTarget::default()
+        };
+        let cfg = AppConfig {
+            crypt_enabled: true,
+            crypt_password: "AbCdEfGh12345678IjKlMnOp".into(),
+            crypt_salt: "ZyXwVuTs98765432QrStUvWx".into(),
+            targets: vec![target.clone()],
+            ..AppConfig::default()
+        };
+        let job_ctrl = Arc::new(ActiveJobControl::default());
+
+        let secret = up_dir.join("secret.txt");
+        fs::write(&secret, "LONG_ALNUM_KEY_OK").unwrap();
+
+        // CLI 上传
+        let u = upload_to_storage_with_progress(
+            &cfg,
+            &target,
+            "Vault",
+            &[secret.display().to_string()],
+            job_ctrl.clone(),
+            |_| {},
+        )
+        .await;
+        assert_eq!(u.status, "success", "{u:?}");
+
+        // rcd 浏览必须正确解密出明文文件名 secret.txt
+        let items = browse_cloud_dir(&cfg, &target, CloudArea::Storage, "Vault")
+            .await
+            .unwrap();
+        assert!(
+            rclone_flash_lib::rcd::active_pid() > 0,
+            "expected rcd to handle browse with 24-char alphanumeric crypt key"
+        );
+        assert_eq!(items.len(), 1, "expected decrypted file via rcd: {items:?}");
+        assert_eq!(items[0].name, "secret.txt");
+
+        // rcd 移入回收站 -> rcd 浏览回收站 -> rcd 原位还原
+        let del_cnt = delete_storage_items(
+            &cfg,
+            &target,
+            "Vault",
+            &[CloudItemRef {
+                name: "secret.txt".into(),
+                is_dir: false,
+            }],
+        )
+        .await
+        .unwrap();
+        assert_eq!(del_cnt, 1);
+
+        let stamps = browse_cloud_dir(&cfg, &target, CloudArea::History, "storage")
+            .await
+            .unwrap();
+        assert_eq!(stamps.len(), 1);
+        let hist_vault = format!("storage/{}/Vault", stamps[0].name);
+        let res_cnt = restore_history_items(
+            &cfg,
+            &target,
+            &hist_vault,
+            &[CloudItemRef {
+                name: "secret.txt".into(),
+                is_dir: false,
+            }],
+        )
+        .await
+        .unwrap();
+        assert_eq!(res_cnt, 1);
+
+        // CLI 下载并逐字节验证解密内容完整无损
+        let d = download_cloud_items_with_progress(
+            &cfg,
+            &target,
+            CloudArea::Storage,
+            "Vault",
+            &[],
+            dl_dir.to_str().unwrap(),
+            job_ctrl,
+            |_| {},
+        )
+        .await;
+        assert_eq!(d.status, "success", "{d:?}");
+        assert_eq!(
+            fs::read_to_string(dl_dir.join("secret.txt")).unwrap(),
+            "LONG_ALNUM_KEY_OK"
+        );
+    }
+
+    #[tokio::test]
+    async fn include_subdirs_filters_sync_watcher_and_backup_package() {
+        // 1. 过滤规则转义测试
+        let lines = rclone_flash_lib::rclone::build_include_subdir_filter_lines(&[
+            "accounts".into(),
+            "[Backup]*?".into(),
+        ]);
+        assert_eq!(
+            lines,
+            vec!["+ /accounts/**", "+ /\\[Backup\\]\\*\\?/**", "- *"]
+        );
+
+        let root = scratch_dir("include_subdirs_e2e");
+        let _ = fs::remove_dir_all(&root);
+        let src_dir = root.join("data");
+        let remote_disk = root.join("remote");
+        let dl_dir = root.join("dl");
+        for d in [
+            src_dir.join("accounts"),
+            src_dir.join("backup"),
+            src_dir.join("logs"),
+            src_dir.join("cache").join("deep"),
+            remote_disk.clone(),
+            dl_dir.clone(),
+        ] {
+            fs::create_dir_all(d).unwrap();
+        }
+        let _guard = CleanupGuard {
+            children: vec![],
+            root: root.clone(),
+        };
+
+        fs::write(src_dir.join("root.txt"), "ROOT_SHOULD_SKIP").unwrap();
+        fs::write(src_dir.join("accounts/u1.json"), "ACC_1").unwrap();
+        fs::write(src_dir.join("backup/b1.json"), "BAK_1").unwrap();
+        fs::write(src_dir.join("logs/app.log"), "LOG_SKIP").unwrap();
+        fs::write(src_dir.join("cache/deep/c.bin"), "CACHE_SKIP").unwrap();
+
+        let target = CloudTarget {
+            id: "sub_tgt".into(),
+            name: "白名单测试盘".into(),
+            enabled: true,
+            protocol: "local".into(),
+            remote_dir: remote_disk.display().to_string(),
+            sync_deletions: true,
+            history_enabled: true,
+            ..CloudTarget::default()
+        };
+        let folder = SyncFolder {
+            id: "sub_f1".into(),
+            name: "AppData".into(),
+            local_dir: src_dir.display().to_string(),
+            remote_subdir: "AppData".into(),
+            enabled: true,
+            target_ids: vec![],
+            include_subdirs: vec!["accounts".into(), "backup".into()],
+        };
+        let cfg = AppConfig {
+            crypt_enabled: true,
+            crypt_password: "SubdirKey#2026".into(),
+            crypt_salt: "SubdirSalt#2026".into(),
+            folders: vec![folder.clone()],
+            targets: vec![target.clone()],
+            ..AppConfig::default()
+        };
+        let job_ctrl = Arc::new(ActiveJobControl::default());
+
+        // 2. 加密同步：只应同步 accounts 和 backup，跳过 logs/cache/root.txt
+        let rec = run_sync_with_progress(&cfg, &folder, &target, "白名单同步", job_ctrl.clone(), |_| {}).await;
+        assert_eq!(rec.status, "success", "{rec:?}");
+        assert_eq!(rec.transferred_files, 2);
+
+        let top_items = browse_cloud_dir(&cfg, &target, CloudArea::Sync, "AppData")
+            .await
+            .unwrap();
+        let top_names: Vec<&str> = top_items.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(top_names, vec!["accounts", "backup"]);
+
+        // 3. 文件监听白名单：改 logs 和根目录文件必须完全静默忽略，改 accounts 触发精准增量
+        let (tx_b, mut rx_b) = mpsc::unbounded_channel::<Vec<FolderChangeBatch>>();
+        let watcher = WatcherController::start_detailed(
+            |_| {},
+            move |batches, _| {
+                let _ = tx_b.send(batches);
+            },
+        );
+        watcher.update_config(
+            vec![WatchedFolder {
+                id: "sub_f1".into(),
+                name: "AppData".into(),
+                local_dir: src_dir.display().to_string(),
+                include_subdirs: vec!["accounts".into(), "backup".into()],
+            }],
+            true,
+            3,
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+
+        fs::write(src_dir.join("logs/app.log"), "LOG_MODIFIED").unwrap();
+        fs::write(src_dir.join("root.txt"), "ROOT_MODIFIED").unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        watcher.skip_pending();
+        let ignored = tokio::time::timeout(std::time::Duration::from_millis(500), rx_b.recv()).await;
+        assert!(ignored.is_err(), "excluded dir/root edits must not trigger watcher");
+
+        fs::write(src_dir.join("accounts/u1.json"), "ACC_2").unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        watcher.skip_pending();
+        let batch = tokio::time::timeout(std::time::Duration::from_secs(5), rx_b.recv())
+            .await
+            .expect("included subdir edit must trigger watcher")
+            .unwrap();
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch[0].only_rel_paths, Some(vec!["accounts/u1.json".to_string()]));
+        watcher.shutdown();
+
+        // 4. 配置包导出/预览/导入保留 include_subdirs
+        let payload = build_backup_payload(
+            &cfg,
+            &ExportRequest {
+                path: String::new(),
+                passphrase: "PassWord123".into(),
+                include_crypt: false,
+                target_ids: vec![target.id.clone()],
+                folder_ids: vec![folder.id.clone()],
+                include_preferences: false,
+                include_bisync: false,
+                include_local_paths: true,
+            },
+        )
+        .unwrap();
+        let preview = build_import_preview("sid_sub".into(), &payload, &AppConfig::default());
+        assert_eq!(preview.folders[0].include_subdirs, vec!["accounts", "backup"]);
+        let imported = build_imported_config(
+            &AppConfig::default(),
+            &payload,
+            &ApplyImportRequest {
+                session_id: "sid_sub".into(),
+                mode: ImportMode::Merge,
+                import_crypt: false,
+                targets: vec![ImportTargetChoice {
+                    id: target.id.clone(),
+                    remote_dir_override: Some(remote_disk.display().to_string()),
+                }],
+                folders: vec![ImportFolderChoice {
+                    id: folder.id.clone(),
+                    local_dir: src_dir.display().to_string(),
+                    remote_subdir: "AppData".into(),
+                }],
+                import_preferences: false,
+                import_bisync: false,
+                pause_empty_folders: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            imported.config.folders[0].include_subdirs,
+            vec!["accounts", "backup"]
+        );
+        assert!(imported.config.folders[0].enabled);
+
+        // 5. 若新电脑根目录仅有未勾选文件（如 README.txt），已勾选子目录均不存在，空目录保护必须将其暂停
+        let partial_empty_root = root.join("new_pc_only_readme");
+        fs::create_dir_all(&partial_empty_root).unwrap();
+        fs::write(partial_empty_root.join("README.txt"), "unselected").unwrap();
+        let imported_paused = build_imported_config(
+            &AppConfig::default(),
+            &payload,
+            &ApplyImportRequest {
+                session_id: "sid_sub2".into(),
+                mode: ImportMode::Merge,
+                import_crypt: false,
+                targets: vec![ImportTargetChoice {
+                    id: target.id.clone(),
+                    remote_dir_override: Some(remote_disk.display().to_string()),
+                }],
+                folders: vec![ImportFolderChoice {
+                    id: folder.id.clone(),
+                    local_dir: partial_empty_root.display().to_string(),
+                    remote_subdir: "AppData".into(),
+                }],
+                import_preferences: false,
+                import_bisync: false,
+                pause_empty_folders: true,
+            },
+        )
+        .unwrap();
+        assert!(
+            !imported_paused.config.folders[0].enabled,
+            "folder must be paused when selected include_subdirs are all missing/empty even if root has unselected files"
+        );
+        assert_eq!(imported_paused.summary.paused_empty_folders, 1);
     }
 }

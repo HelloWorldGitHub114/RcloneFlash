@@ -1,7 +1,7 @@
-use crate::config::{AppConfig, CloudTarget, SyncFolder, SyncMode, SyncRecord};
-use chrono::Local;
+use crate::config::{AppConfig, CloudTarget, SyncFolder, SyncRecord};
+use chrono::{Local, NaiveDateTime};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -38,6 +38,141 @@ fn configure_tokio_cmd(cmd: &mut Command) {
 
 static PROVIDERS_CACHE: OnceLock<StdMutex<Option<(PathBuf, Vec<RcloneProviderInfo>)>>> =
     OnceLock::new();
+
+/// 内存缓存 rclone obscure 编码结果（仅驻留进程内存、不落盘），避免每次列目录/上传/删除重复拉起 3 次 rclone 子进程。
+static OBSCURED_SECRET_CACHE: OnceLock<StdMutex<HashMap<(PathBuf, String), String>>> =
+    OnceLock::new();
+
+/// 缓存本轮运行已初始化好的远端目录，避免每次操作前重复发多次 mkdir 消耗 WebDAV 频率配额与响应时间。
+static ENSURED_REMOTE_DIRS: OnceLock<StdMutex<HashSet<String>>> = OnceLock::new();
+
+/// 记录每个同步目标子目录上次执行回收站裁剪的时间，无新归档时每 6 小时最多后台清理一次。
+static LAST_HISTORY_PRUNE: OnceLock<StdMutex<HashMap<String, Instant>>> = OnceLock::new();
+/// 防止同一目标、同一子目录在上一次后台裁剪尚未结束时重复拉起并行裁剪。
+static IN_FLIGHT_HISTORY_PRUNE: OnceLock<StdMutex<HashSet<String>>> = OnceLock::new();
+
+struct PruneInFlightGuard(String);
+
+impl Drop for PruneInFlightGuard {
+    fn drop(&mut self) {
+        if let Some(lock) = IN_FLIGHT_HISTORY_PRUNE.get() {
+            if let Ok(mut set) = lock.lock() {
+                set.remove(&self.0);
+            }
+        }
+    }
+}
+
+fn try_begin_sync_history_prune(key: &str, had_archived: bool) -> Option<PruneInFlightGuard> {
+    if !can_prune_sync_history(key, had_archived) {
+        return None;
+    }
+    let lock = IN_FLIGHT_HISTORY_PRUNE.get_or_init(|| StdMutex::new(HashSet::new()));
+    let Ok(mut set) = lock.lock() else {
+        return None;
+    };
+    if set.insert(key.to_string()) {
+        Some(PruneInFlightGuard(key.to_string()))
+    } else {
+        None
+    }
+}
+
+fn can_prune_sync_history(key: &str, had_archived: bool) -> bool {
+    const PRUNE_COOLDOWN_SECS: u64 = 6 * 3600;
+    if had_archived {
+        return true;
+    }
+    let lock = LAST_HISTORY_PRUNE.get_or_init(|| StdMutex::new(HashMap::new()));
+    let Ok(map) = lock.lock() else {
+        return false;
+    };
+    match map.get(key) {
+        Some(prev) => Instant::now().duration_since(*prev).as_secs() >= PRUNE_COOLDOWN_SECS,
+        None => true,
+    }
+}
+
+fn mark_sync_history_pruned(key: &str) {
+    let lock = LAST_HISTORY_PRUNE.get_or_init(|| StdMutex::new(HashMap::new()));
+    if let Ok(mut map) = lock.lock() {
+        map.insert(key.to_string(), Instant::now());
+    }
+}
+
+fn ensured_base_dir_key(target: &CloudTarget) -> String {
+    format!(
+        "base|{}|{}|{}|{}|{}|{}",
+        target.id,
+        target.protocol.trim(),
+        target.sanitized_remote_dir(),
+        target.opt("url"),
+        target.opt("host"),
+        target.opt("endpoint"),
+    )
+}
+
+fn ensured_area_subpath_key(
+    cfg: &AppConfig,
+    target: &CloudTarget,
+    root: &str,
+    rel_path: &str,
+) -> String {
+    format!(
+        "sub|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+        target.id,
+        target.protocol.trim(),
+        target.sanitized_remote_dir(),
+        target.opt("url"),
+        target.opt("host"),
+        target.opt("endpoint"),
+        cfg.crypt_enabled,
+        root,
+        rel_path
+    )
+}
+
+fn forget_target_ensured_dirs(target_id: &str) {
+    let lock = ENSURED_REMOTE_DIRS.get_or_init(|| StdMutex::new(HashSet::new()));
+    if let Ok(mut set) = lock.lock() {
+        let p1 = format!("base|{target_id}|");
+        let p2 = format!("sub|{target_id}|");
+        let p3 = format!("{target_id}|");
+        set.retain(|k| !k.starts_with(&p1) && !k.starts_with(&p2) && !k.starts_with(&p3));
+    }
+}
+
+fn ensured_dir_cache_key(
+    cfg: &AppConfig,
+    target: &CloudTarget,
+    subdir: &str,
+    need_history: bool,
+) -> String {
+    format!(
+        "{}|{}|{}|{}|{}|{}|{}|{}|{}",
+        target.id,
+        target.protocol.trim(),
+        target.sanitized_remote_dir(),
+        target.opt("url"),
+        target.opt("host"),
+        target.opt("endpoint"),
+        cfg.crypt_enabled,
+        subdir,
+        need_history
+    )
+}
+
+fn is_dir_ensured(key: &str) -> bool {
+    let lock = ENSURED_REMOTE_DIRS.get_or_init(|| StdMutex::new(HashSet::new()));
+    lock.lock().map(|set| set.contains(key)).unwrap_or(false)
+}
+
+fn mark_dir_ensured(key: String) {
+    let lock = ENSURED_REMOTE_DIRS.get_or_init(|| StdMutex::new(HashSet::new()));
+    if let Ok(mut set) = lock.lock() {
+        set.insert(key);
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RcloneBinaryInfo {
@@ -113,6 +248,30 @@ pub struct RemoteFileItem {
     pub name: String,
     pub size: i64,
     pub mod_time: String,
+    pub is_dir: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CloudArea {
+    Sync,
+    Storage,
+    History,
+}
+
+impl CloudArea {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Sync => "同步目录",
+            Self::Storage => "独立仓库",
+            Self::History => "回收站",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CloudItemRef {
+    pub name: String,
     pub is_dir: bool,
 }
 
@@ -392,6 +551,13 @@ fn load_rclone_providers_for_exe(rclone_exe: &Path) -> Result<Vec<RcloneProvider
 }
 
 fn is_password_field(rclone_exe: &Path, protocol: &str, key: &str) -> bool {
+    // 常用协议的密码字段直接静态判定，避免首次同步时额外拉起 300ms+ 的 `rclone config providers` 子进程。
+    match protocol.trim().to_ascii_lowercase().as_str() {
+        "webdav" | "ftp" | "smb" => return key == "pass",
+        "sftp" => return key == "pass" || key == "key_file_pass",
+        "s3" | "local" | "onedrive" | "drive" | "dropbox" => return false,
+        _ => {}
+    }
     if let Ok(providers) = load_rclone_providers_for_exe(rclone_exe) {
         if let Some(p) = providers.iter().find(|p| p.name == protocol) {
             if let Some(opt) = p.options.iter().find(|o| o.name == key) {
@@ -406,6 +572,14 @@ fn obscure_secret(rclone_exe: &Path, secret: &str) -> Result<String, String> {
     if secret.is_empty() {
         return Ok(String::new());
     }
+    let cache = OBSCURED_SECRET_CACHE.get_or_init(|| StdMutex::new(HashMap::new()));
+    let cache_key = (rclone_exe.to_path_buf(), secret.to_string());
+    if let Ok(map) = cache.lock() {
+        if let Some(hit) = map.get(&cache_key) {
+            return Ok(hit.clone());
+        }
+    }
+
     let mut cmd = std::process::Command::new(rclone_exe);
     cmd.args(["--config", NULL_CONFIG, "obscure", "-"])
         .stdin(Stdio::piped())
@@ -430,7 +604,14 @@ fn obscure_secret(rclone_exe: &Path, secret: &str) -> Result<String, String> {
         return Err(format!("密码编码失败: {err}"));
     }
 
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    let obscured = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if let Ok(mut map) = cache.lock() {
+        if map.len() >= 128 {
+            map.clear();
+        }
+        map.insert(cache_key, obscured.clone());
+    }
+    Ok(obscured)
 }
 
 fn reveal_secret(rclone_exe: &Path, obscured: &str) -> String {
@@ -438,7 +619,8 @@ fn reveal_secret(rclone_exe: &Path, obscured: &str) -> String {
         return String::new();
     }
     let mut cmd = std::process::Command::new(rclone_exe);
-    cmd.args(["--config", NULL_CONFIG, "reveal", obscured])
+    // 加 "--" 防止以 '-' 开头的 URL-safe Base64 混淆串被 rclone 误解析为命令行开关。
+    cmd.args(["--config", NULL_CONFIG, "reveal", "--", obscured])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -492,8 +674,8 @@ pub fn import_rclone_conf_file_with_path(
             enabled: true,
             protocol: proto,
             remote_dir: "RcloneFlash".to_string(),
-            sync_mode: SyncMode::default(),
             options: clean_opts,
+            ..CloudTarget::default()
         });
     };
 
@@ -632,8 +814,11 @@ async fn read_res_or_empty(
 
 pub struct TargetEnvSpec {
     pub envs: Vec<(String, String)>,
-    pub files_root: String,
+    pub sync_root: String,
+    pub storage_root: String,
     pub history_root: String,
+    pub history_sync_root: String,
+    pub history_storage_root: String,
     pub live_remote: String,
     pub history_remote: String,
     pub base_remote: String,
@@ -691,23 +876,39 @@ fn build_target_envs(
         if !obs_crypt_salt.is_empty() {
             envs.push(("RCLONE_CONFIG_VAULT_PASSWORD2".into(), obs_crypt_salt));
         }
-
     }
-    let (files_root, history_root) = if cfg.crypt_enabled {
-        ("vault:files".to_string(), "vault:history".to_string())
+    let (sync_root, storage_root, history_root) = if cfg.crypt_enabled {
+        (
+            "vault:sync".to_string(),
+            "vault:storage".to_string(),
+            "vault:history".to_string(),
+        )
     } else {
         let base = base_remote.trim_end_matches('/');
-        (format!("{base}/files"), format!("{base}/history"))
+        (
+            format!("{base}/sync"),
+            format!("{base}/storage"),
+            format!("{base}/history"),
+        )
     };
+    let history_sync_root = format!("{history_root}/sync");
+    let history_storage_root = format!("{history_root}/storage");
     let with_subdir = |root: &str| {
-        if remote_subdir.is_empty() { root.to_string() } else { format!("{root}/{remote_subdir}") }
+        if remote_subdir.is_empty() {
+            root.to_string()
+        } else {
+            format!("{root}/{remote_subdir}")
+        }
     };
     Ok(TargetEnvSpec {
         envs,
-        live_remote: with_subdir(&files_root),
-        history_remote: with_subdir(&history_root),
-        files_root,
+        live_remote: with_subdir(&sync_root),
+        history_remote: with_subdir(&history_sync_root),
+        sync_root,
+        storage_root,
         history_root,
+        history_sync_root,
+        history_storage_root,
         base_remote,
     })
 }
@@ -797,13 +998,16 @@ async fn run_mkdir(
     Ok(())
 }
 
-async fn ensure_target_dirs_impl(
+async fn ensure_base_remote_dirs(
     rclone_exe: &Path,
     spec: &TargetEnvSpec,
     target: &CloudTarget,
-    need_history: bool,
     mut ctrl: Option<(&Arc<ActiveJobControl>, &mut watch::Receiver<bool>)>,
 ) -> Result<(), String> {
+    let base_key = ensured_base_dir_key(target);
+    if is_dir_ensured(&base_key) {
+        return Ok(());
+    }
     let clean = target.sanitized_remote_dir();
     let proto = target.protocol.trim();
 
@@ -825,33 +1029,170 @@ async fn ensure_target_dirs_impl(
                 _ => {}
             }
         }
-    } else {
-        let mut current = String::new();
-        for seg in clean.split('/').filter(|s| !s.is_empty()) {
-            if !current.is_empty() {
-                current.push('/');
+    } else if !clean.is_empty() {
+        // 优先单次 mkdir 建好目标根目录，失败时再回退逐层建目录兼容老旧 WebDAV。
+        let direct = run_mkdir(
+            rclone_exe,
+            &spec.envs,
+            &format!("target:{clean}"),
+            ctrl.as_mut().map(|(jc, rx)| (*jc, &mut **rx)),
+        )
+        .await;
+        if let Err(err) = direct {
+            if err == "CANCELLED" {
+                return Err(err);
             }
-            current.push_str(seg);
-            run_mkdir(
-                rclone_exe,
-                &spec.envs,
-                &format!("target:{current}"),
-                ctrl.as_mut().map(|(jc, rx)| (*jc, &mut **rx)),
-            )
-            .await?;
+            let mut current = String::new();
+            for seg in clean.split('/').filter(|s| !s.is_empty()) {
+                if !current.is_empty() {
+                    current.push('/');
+                }
+                current.push_str(seg);
+                run_mkdir(
+                    rclone_exe,
+                    &spec.envs,
+                    &format!("target:{current}"),
+                    ctrl.as_mut().map(|(jc, rx)| (*jc, &mut **rx)),
+                )
+                .await?;
+            }
         }
+    }
+    mark_dir_ensured(base_key);
+    Ok(())
+}
+
+async fn ensure_remote_subpath_dirs(
+    rclone_exe: &Path,
+    envs: &[(String, String)],
+    root: &str,
+    rel_path: &str,
+    mut ctrl: Option<(&Arc<ActiveJobControl>, &mut watch::Receiver<bool>)>,
+) -> Result<(), String> {
+    let trimmed = rel_path.trim_matches('/');
+    let full_target = if trimmed.is_empty() {
+        root.to_string()
+    } else {
+        format!("{root}/{trimmed}")
+    };
+    // 优先单次 mkdir 直建最深目标目录，将多级子目录的多次子进程合并为 1 次；失败再回退逐层创建。
+    match run_mkdir(
+        rclone_exe,
+        envs,
+        &full_target,
+        ctrl.as_mut().map(|(jc, rx)| (*jc, &mut **rx)),
+    )
+    .await
+    {
+        Ok(()) => return Ok(()),
+        Err(e) if e == "CANCELLED" => return Err(e),
+        Err(_) if !trimmed.is_empty() => {}
+        Err(e) => return Err(e),
     }
 
-    // WebDAV 要求先建父目录，再建子目录。
-    for (root, child) in [(&spec.files_root, &spec.live_remote), (&spec.history_root, &spec.history_remote)]
-        .into_iter().take(if need_history { 2 } else { 1 })
-    {
-        run_mkdir(rclone_exe, &spec.envs, root, ctrl.as_mut().map(|(jc, rx)| (*jc, &mut **rx))).await?;
-        if root != child {
-            run_mkdir(rclone_exe, &spec.envs, child, ctrl.as_mut().map(|(jc, rx)| (*jc, &mut **rx))).await?;
-        }
+    run_mkdir(
+        rclone_exe,
+        envs,
+        root,
+        ctrl.as_mut().map(|(jc, rx)| (*jc, &mut **rx)),
+    )
+    .await?;
+    let mut current = root.to_string();
+    for seg in trimmed.split('/').filter(|s| !s.is_empty()) {
+        current.push('/');
+        current.push_str(seg);
+        run_mkdir(
+            rclone_exe,
+            envs,
+            &current,
+            ctrl.as_mut().map(|(jc, rx)| (*jc, &mut **rx)),
+        )
+        .await?;
     }
     Ok(())
+}
+
+async fn ensure_remote_subpath_cached(
+    cfg: &AppConfig,
+    target: &CloudTarget,
+    rclone_exe: &Path,
+    envs: &[(String, String)],
+    root: &str,
+    rel_path: &str,
+    ctrl: Option<(&Arc<ActiveJobControl>, &mut watch::Receiver<bool>)>,
+) -> Result<(), String> {
+    let key = ensured_area_subpath_key(cfg, target, root, rel_path);
+    if is_dir_ensured(&key) {
+        return Ok(());
+    }
+    ensure_remote_subpath_dirs(rclone_exe, envs, root, rel_path, ctrl).await?;
+    mark_dir_ensured(key);
+    Ok(())
+}
+
+async fn ensure_target_dirs_impl(
+    rclone_exe: &Path,
+    spec: &TargetEnvSpec,
+    target: &CloudTarget,
+    need_history: bool,
+    mut ctrl: Option<(&Arc<ActiveJobControl>, &mut watch::Receiver<bool>)>,
+) -> Result<(), String> {
+    ensure_base_remote_dirs(
+        rclone_exe,
+        spec,
+        target,
+        ctrl.as_mut().map(|(jc, rx)| (*jc, &mut **rx)),
+    )
+    .await?;
+
+    let live_rel = spec
+        .live_remote
+        .strip_prefix(&spec.sync_root)
+        .unwrap_or("")
+        .trim_start_matches('/');
+    ensure_remote_subpath_dirs(
+        rclone_exe,
+        &spec.envs,
+        &spec.sync_root,
+        live_rel,
+        ctrl.as_mut().map(|(jc, rx)| (*jc, &mut **rx)),
+    )
+    .await?;
+
+    if need_history {
+        let hist_rel = spec
+            .history_remote
+            .strip_prefix(&spec.history_root)
+            .unwrap_or("")
+            .trim_start_matches('/');
+        ensure_remote_subpath_dirs(
+            rclone_exe,
+            &spec.envs,
+            &spec.history_root,
+            hist_rel,
+            ctrl.as_mut().map(|(jc, rx)| (*jc, &mut **rx)),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+fn looks_like_missing_parent_dir(rec: &SyncRecord) -> bool {
+    let hay = format!(
+        "{} {}",
+        rec.summary,
+        rec.error_detail.as_deref().unwrap_or("")
+    )
+    .to_ascii_lowercase();
+    hay.contains("404")
+        || hay.contains("409")
+        || hay.contains("not found")
+        || hay.contains("conflict")
+        || hay.contains("nosuchbucket")
+        || hay.contains("doesn't exist")
+        || hay.contains("does not exist")
+        || hay.contains("不存在")
+        || hay.contains("目录缺失")
 }
 
 async fn ensure_target_dirs(
@@ -1035,9 +1376,34 @@ pub async fn run_sync_with_progress<F>(
 where
     F: Fn(SyncProgressEvent),
 {
+    run_sync_with_progress_filtered(cfg, folder, target, trigger, None, job_ctrl, on_progress).await
+}
+
+/// 执行单目录同步；传入 `only_rel_paths` 时仅对变动的少量文件做 `--files-from-raw --no-traverse` 精准增量上传，跳过整棵云端目录树扫描。
+pub async fn run_sync_with_progress_filtered<F>(
+    cfg: &AppConfig,
+    folder: &SyncFolder,
+    target: &CloudTarget,
+    trigger: &str,
+    only_rel_paths: Option<&[String]>,
+    job_ctrl: Arc<ActiveJobControl>,
+    on_progress: F,
+) -> SyncRecord
+where
+    F: Fn(SyncProgressEvent),
+{
     let started = Instant::now();
     let timestamp = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
-    let mode_label = target.sync_mode.label().to_string();
+    let is_targeted_files = only_rel_paths.is_some_and(|p| !p.is_empty());
+    let mode_label = if is_targeted_files {
+        if target.history_enabled {
+            "精准增量 · 含回收站".to_string()
+        } else {
+            "精准增量上传".to_string()
+        }
+    } else {
+        target.behavior_label().to_string()
+    };
     let id = Local::now().format("%Y%m%d%H%M%S%3f").to_string();
     let target_name = sync_target_name(cfg, folder, target);
     let subdir = folder.sanitized_remote_subdir();
@@ -1104,7 +1470,11 @@ where
         phase: "preparing".to_string(),
         target_name: target_name.clone(),
         trigger: trigger.to_string(),
-        current_file: format!("正在连接 [{}] 并校验远端目录...", target.name),
+        current_file: if is_targeted_files {
+            format!("正在精准同步变动文件到 [{}]...", target.name)
+        } else {
+            format!("正在连接 [{}] 并对比文件差异...", target.name)
+        },
         bytes: 0,
         total_bytes: 0,
         transfers: 0,
@@ -1118,52 +1488,128 @@ where
         is_restore: false,
     });
 
-    let mut cancel_rx = job_ctrl.begin().await;
-
-    if let Err(err) = ensure_target_dirs_impl(
-        &rclone_exe,
-        &spec,
-        target,
-        target.sync_mode == SyncMode::SyncArchive,
-        Some((&job_ctrl, &mut cancel_rx)),
-    )
-    .await
-    {
-        job_ctrl.clear().await;
-        if err == "CANCELLED" {
-            return make_cancelled_record(
+    // 本地盘仅用毫秒级原生建目录；远端盘跳过预建 mkdir 直接开跑，仅在真正缺少父目录时自动补建重试。
+    if target.protocol.trim() == "local" {
+        let clean = target.sanitized_remote_dir();
+        if let Err(e) = std::fs::create_dir_all(&clean) {
+            return make_error_record(
                 id,
                 timestamp,
                 &target_name,
                 trigger,
                 &mode_label,
                 started.elapsed().as_millis() as u64,
+                format!("无法创建目标本地目录 {clean}: {e}"),
+                None,
             );
         }
-        return make_error_record(
-            id,
-            timestamp,
-            &target_name,
-            trigger,
-            &mode_label,
-            started.elapsed().as_millis() as u64,
-            format!("初始化远端目录失败：{err}"),
-            Some(err),
-        );
     }
 
-    let command = if target.sync_mode == SyncMode::Copy { "copy" } else { "sync" };
-    let mut args = vec!["--config".to_string(), NULL_CONFIG.to_string(), command.to_string(),
-        folder.local_dir.trim().to_string(), spec.live_remote.clone()];
-    if target.sync_mode == SyncMode::SyncArchive {
+    let include_subdirs = folder.normalized_include_subdirs();
+    let filtered_targeted: Option<Vec<String>> = only_rel_paths.filter(|p| !p.is_empty()).map(|paths| {
+        if include_subdirs.is_empty() {
+            paths.to_vec()
+        } else {
+            paths
+                .iter()
+                .filter(|rel| rel_path_in_include_subdirs(rel, &include_subdirs))
+                .cloned()
+                .collect()
+        }
+    });
+    if filtered_targeted.as_ref().is_some_and(Vec::is_empty) {
+        return SyncRecord {
+            id,
+            timestamp,
+            target_name,
+            trigger: trigger.to_string(),
+            mode: mode_label,
+            status: "success".to_string(),
+            transferred_files: 0,
+            deleted_or_archived: 0,
+            checked_files: 0,
+            transferred_bytes: 0,
+            duration_ms: started.elapsed().as_millis() as u64,
+            summary: "本次变更不在已勾选子目录范围内，已跳过".to_string(),
+            error_detail: None,
+        };
+    }
+
+    let files_list_guard = if let Some(ref paths) = filtered_targeted {
+        match write_temp_lines_file("inc", paths) {
+            Ok(g) => Some(g),
+            Err(e) => {
+                return make_error_record(
+                    id,
+                    timestamp,
+                    &target_name,
+                    trigger,
+                    &mode_label,
+                    started.elapsed().as_millis() as u64,
+                    e,
+                    None,
+                );
+            }
+        }
+    } else {
+        None
+    };
+
+    // rclone 不允许同时使用 --files-from-raw 与 --filter-from；非增量同步且启用了子目录白名单时写入临时过滤规则。
+    let filter_file_guard = if files_list_guard.is_none() && !include_subdirs.is_empty() {
+        let lines = build_include_subdir_filter_lines(&include_subdirs);
+        match write_temp_lines_file("flt", &lines) {
+            Ok(g) => Some(g),
+            Err(e) => {
+                return make_error_record(
+                    id,
+                    timestamp,
+                    &target_name,
+                    trigger,
+                    &mode_label,
+                    started.elapsed().as_millis() as u64,
+                    e,
+                    None,
+                );
+            }
+        }
+    } else {
+        None
+    };
+
+    // 精准单文件同步使用 copy --files-from-raw --no-traverse，避免整棵目录树遍历与误删其他文件。
+    let command = if is_targeted_files || !target.sync_deletions {
+        "copy"
+    } else {
+        "sync"
+    };
+    let mut args = vec![
+        "--config".to_string(),
+        NULL_CONFIG.to_string(),
+        command.to_string(),
+        folder.local_dir.trim().to_string(),
+        spec.live_remote.clone(),
+    ];
+    if let Some(ref guard) = files_list_guard {
+        args.push("--files-from-raw".to_string());
+        args.push(guard.0.to_string_lossy().to_string());
+        args.push("--no-traverse".to_string());
+    } else if let Some(ref guard) = filter_file_guard {
+        args.push("--filter-from".to_string());
+        args.push(guard.0.to_string_lossy().to_string());
+        #[cfg(windows)]
+        args.push("--ignore-case".to_string());
+    }
+    if target.history_enabled {
         let stamp = Local::now().format("%Y-%m-%d_%H%M%S");
         args.push("--backup-dir".to_string());
         args.push(format!("{}/{stamp}", spec.history_remote));
     }
 
-    args.extend(common_transfer_flags());
+    args.extend(transfer_flags_for_target(target));
 
-    let record = execute_rclone_transfer(
+    let cancel_rx = job_ctrl.begin().await;
+    let mut record = execute_rclone_transfer(
         &rclone_exe,
         &spec.envs,
         &args,
@@ -1172,37 +1618,292 @@ where
         &mode_label,
         false,
         started,
-        id,
-        timestamp,
-        job_ctrl,
+        id.clone(),
+        timestamp.clone(),
+        job_ctrl.clone(),
         cancel_rx,
-        on_progress,
+        &on_progress,
     )
     .await;
 
-    let retention_days = cfg.clamped_retention_days();
-    if record.status == "success"
-        && target.sync_mode == SyncMode::SyncArchive
-        && retention_days > 0
+    // 首次接入全新空白网盘（尤其是 WebDAV/S3）若因父目录/桶不存在失败，自动补建目录并重试一次。
+    if record.status != "success"
+        && record.status != "cancelled"
+        && target.protocol.trim() != "local"
+        && looks_like_missing_parent_dir(&record)
     {
-        let _ = cleanup_expired_archive(
+        forget_target_ensured_dirs(&target.id);
+        let mut retry_cancel = job_ctrl.begin().await;
+        match ensure_target_dirs_impl(
             &rclone_exe,
-            &spec.envs,
-            &spec.history_remote,
-            &format!("{retention_days}d"),
+            &spec,
+            target,
+            target.history_enabled,
+            Some((&job_ctrl, &mut retry_cancel)),
         )
-        .await;
+        .await
+        {
+            Ok(()) => {
+                let retry_rx = job_ctrl.begin().await;
+                record = execute_rclone_transfer(
+                    &rclone_exe,
+                    &spec.envs,
+                    &args,
+                    &target_name,
+                    trigger,
+                    &mode_label,
+                    false,
+                    started,
+                    id,
+                    timestamp,
+                    job_ctrl,
+                    retry_rx,
+                    &on_progress,
+                )
+                .await;
+            }
+            Err(err) if err == "CANCELLED" => {
+                job_ctrl.clear().await;
+                record = make_cancelled_record(
+                    id,
+                    timestamp,
+                    &target_name,
+                    trigger,
+                    &mode_label,
+                    started.elapsed().as_millis() as u64,
+                );
+            }
+            Err(_) => {
+                job_ctrl.clear().await;
+            }
+        }
+    }
+
+    let retention_days = target.clamped_retention_days();
+    let max_versions = target.clamped_max_versions();
+    let prune_key = format!("{}|{}", target.id, subdir);
+    if record.status == "success"
+        && target.history_enabled
+        && (retention_days > 0 || max_versions > 0)
+    {
+        if let Some(prune_guard) =
+            try_begin_sync_history_prune(&prune_key, record.deleted_or_archived > 0)
+        {
+            // 回收站清理放入后台异步执行，同目标同目录不重叠启动，完成后再记录 6 小时冷却时间。
+            let exe_bg = rclone_exe.clone();
+            let envs_bg = spec.envs.clone();
+            let hist_bg = spec.history_remote.clone();
+            tokio::spawn(async move {
+                let _guard = prune_guard;
+                if prune_history_remote(
+                    &exe_bg,
+                    &envs_bg,
+                    &hist_bg,
+                    retention_days,
+                    max_versions,
+                    Local::now().naive_local(),
+                )
+                .await
+                .is_ok()
+                {
+                    mark_sync_history_pruned(&prune_key);
+                }
+            });
+        }
     }
 
     record
 }
 
-pub async fn cleanup_expired_archive(
+fn escape_rclone_filter_literal(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if matches!(ch, '\\' | '*' | '?' | '[' | ']' | '{' | '}') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// 为“仅同步指定一级子目录”生成 rclone 白名单过滤规则（目录级剪枝，跳过未选子目录与根目录散落文件）。
+pub fn build_include_subdir_filter_lines(include_subdirs: &[String]) -> Vec<String> {
+    let mut lines = Vec::new();
+    for sub in include_subdirs {
+        if SyncFolder::is_valid_include_subdir(sub) {
+            lines.push(format!("+ /{}/**", escape_rclone_filter_literal(sub)));
+        }
+    }
+    if !lines.is_empty() {
+        lines.push("- *".to_string());
+    }
+    lines
+}
+
+fn rel_path_in_include_subdirs(rel: &str, include_subdirs: &[String]) -> bool {
+    if include_subdirs.is_empty() {
+        return true;
+    }
+    let clean = rel.replace('\\', "/");
+    let Some((first, rest)) = clean.trim_start_matches('/').split_once('/') else {
+        return false;
+    };
+    if rest.is_empty() {
+        return false;
+    }
+    include_subdirs.iter().any(|allowed| {
+        if cfg!(windows) {
+            allowed.to_lowercase() == first.to_lowercase()
+        } else {
+            allowed == first
+        }
+    })
+}
+
+struct TempFileGuard(PathBuf);
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn write_temp_lines_file(prefix: &str, lines: &[String]) -> Result<TempFileGuard, String> {
+    let mut rand_bytes = [0u8; 8];
+    getrandom::fill(&mut rand_bytes).map_err(|e| format!("生成临时文件失败: {e}"))?;
+    let hex: String = rand_bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let path = std::env::temp_dir().join(format!(
+        "rcloneflash_{prefix}_{}_{hex}.txt",
+        std::process::id()
+    ));
+    let mut file = std::fs::File::create(&path).map_err(|e| format!("创建临时清单失败: {e}"))?;
+    for line in lines {
+        file.write_all(line.as_bytes())
+            .and_then(|_| file.write_all(b"\n"))
+            .map_err(|e| format!("写入临时清单失败: {e}"))?;
+    }
+    Ok(TempFileGuard(path))
+}
+
+/// 根据归档时间戳目录名（YYYY-MM-DD_HHMMSS）计算过期项，并按单文件保留最近 N 个版本。
+pub fn select_expired_history_paths(
+    paths: &[String],
+    now: NaiveDateTime,
+    retention_days: u64,
+    max_versions: u32,
+) -> Vec<String> {
+    if retention_days == 0 && max_versions == 0 {
+        return Vec::new();
+    }
+    let retention_secs = (retention_days as i64).saturating_mul(86_400);
+    let mut to_delete = Vec::new();
+    let mut kept_by_file: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+
+    for full_path in paths {
+        let normalized = full_path.replace('\\', "/");
+        let Some((stamp, rel)) = normalized.split_once('/') else {
+            continue;
+        };
+        if rel.is_empty() {
+            continue;
+        }
+        let Ok(archived_at) = NaiveDateTime::parse_from_str(stamp, "%Y-%m-%d_%H%M%S") else {
+            continue;
+        };
+        if retention_days > 0 {
+            let age_secs = now.signed_duration_since(archived_at).num_seconds();
+            if age_secs >= retention_secs {
+                to_delete.push(normalized);
+                continue;
+            }
+        }
+        if max_versions > 0 {
+            kept_by_file
+                .entry(rel.to_string())
+                .or_default()
+                .push((stamp.to_string(), normalized));
+        }
+    }
+
+    if max_versions > 0 {
+        let keep = max_versions as usize;
+        for mut versions in kept_by_file.into_values() {
+            // YYYY-MM-DD_HHMMSS 字典序倒排即最新归档在前。
+            versions.sort_by(|a, b| b.0.cmp(&a.0));
+            for (_, path) in versions.into_iter().skip(keep) {
+                to_delete.push(path);
+            }
+        }
+    }
+
+    to_delete.sort();
+    to_delete.dedup();
+    to_delete
+}
+
+pub async fn prune_history_remote(
     rclone_exe: &Path,
     envs: &[(String, String)],
     history_remote: &str,
-    min_age_spec: &str,
-) -> Result<(), String> {
+    retention_days: u64,
+    max_versions: u32,
+    now: NaiveDateTime,
+) -> Result<usize, String> {
+    if retention_days == 0 && max_versions == 0 {
+        return Ok(0);
+    }
+
+    let mut ls_cmd = Command::new(rclone_exe);
+    ls_cmd
+        .args([
+            "--config",
+            NULL_CONFIG,
+            "lsjson",
+            history_remote,
+            "--recursive",
+            "--files-only",
+            "--no-mimetype",
+            "--contimeout",
+            "12s",
+            "--timeout",
+            "30s",
+            "--retries",
+            "2",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    configure_tokio_cmd(&mut ls_cmd);
+    for (k, v) in envs {
+        ls_cmd.env(k, v);
+    }
+
+    let ls_out = ls_cmd
+        .output()
+        .await
+        .map_err(|e| format!("读取回收站清单失败: {e}"))?;
+    if !ls_out.status.success() {
+        let err = String::from_utf8_lossy(&ls_out.stderr);
+        if is_remote_not_found(&err) {
+            return Ok(0);
+        }
+        return Err(translate_error(&err));
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct HistEntry {
+        path: String,
+    }
+    let entries: Vec<HistEntry> = serde_json::from_slice(&ls_out.stdout).unwrap_or_default();
+    let all_paths: Vec<String> = entries.into_iter().map(|e| e.path).collect();
+    let expired = select_expired_history_paths(&all_paths, now, retention_days, max_versions);
+    if expired.is_empty() {
+        return Ok(0);
+    }
+
+    let count = expired.len();
+    let list_file = write_temp_lines_file("prune", &expired)?;
+
     let mut del_cmd = Command::new(rclone_exe);
     del_cmd
         .args([
@@ -1210,8 +1911,8 @@ pub async fn cleanup_expired_archive(
             NULL_CONFIG,
             "delete",
             history_remote,
-            "--min-age",
-            min_age_spec,
+            "--files-from-raw",
+            &list_file.0.to_string_lossy(),
             "--contimeout",
             "12s",
             "--timeout",
@@ -1222,7 +1923,6 @@ pub async fn cleanup_expired_archive(
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
     configure_tokio_cmd(&mut del_cmd);
-
     for (k, v) in envs {
         del_cmd.env(k, v);
     }
@@ -1230,7 +1930,7 @@ pub async fn cleanup_expired_archive(
     let del_out = del_cmd
         .output()
         .await
-        .map_err(|e| format!("清理过期归档失败: {e}"))?;
+        .map_err(|e| format!("清理过期旧版本失败: {e}"))?;
     if !del_out.status.success() {
         let err = String::from_utf8_lossy(&del_out.stderr).trim().to_string();
         return Err(translate_error(&err));
@@ -1254,22 +1954,30 @@ pub async fn cleanup_expired_archive(
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     configure_tokio_cmd(&mut rmd_cmd);
-
     for (k, v) in envs {
         rmd_cmd.env(k, v);
     }
     let _ = rmd_cmd.output().await;
-    Ok(())
+    Ok(count)
 }
 
-pub async fn cleanup_target_history_with_age(
+pub async fn prune_target_history_at(
     cfg: &AppConfig,
     target: &CloudTarget,
-    min_age_spec: &str,
-) -> Result<(), String> {
+    subdir: &str,
+    now: NaiveDateTime,
+) -> Result<usize, String> {
     let rclone_exe = find_rclone_exe_with_override(&cfg.rclone_path)?;
-    let spec = build_target_envs(&rclone_exe, cfg, target, "")?;
-    cleanup_expired_archive(&rclone_exe, &spec.envs, &spec.history_remote, min_age_spec).await
+    let spec = build_target_envs(&rclone_exe, cfg, target, subdir)?;
+    prune_history_remote(
+        &rclone_exe,
+        &spec.envs,
+        &spec.history_remote,
+        target.clamped_retention_days(),
+        target.clamped_max_versions(),
+        now,
+    )
+    .await
 }
 
 pub async fn run_bisync_with_progress<F>(
@@ -1368,37 +2076,42 @@ where
     });
 
     let mut cancel_rx = job_ctrl.begin().await;
+    let dir_cache_key = ensured_dir_cache_key(cfg, target, &subdir, true);
+    let need_mkdir = target.protocol.trim() == "local" || !is_dir_ensured(&dir_cache_key);
 
-    if let Err(err) = ensure_target_dirs_impl(
-        &rclone_exe,
-        &spec,
-        target,
-        true,
-        Some((&job_ctrl, &mut cancel_rx)),
-    )
-    .await
-    {
-        job_ctrl.clear().await;
-        if err == "CANCELLED" {
-            return make_cancelled_record(
+    if need_mkdir {
+        if let Err(err) = ensure_target_dirs_impl(
+            &rclone_exe,
+            &spec,
+            target,
+            true,
+            Some((&job_ctrl, &mut cancel_rx)),
+        )
+        .await
+        {
+            job_ctrl.clear().await;
+            if err == "CANCELLED" {
+                return make_cancelled_record(
+                    id,
+                    timestamp,
+                    &target_name,
+                    trigger,
+                    &mode_label,
+                    started.elapsed().as_millis() as u64,
+                );
+            }
+            return make_error_record(
                 id,
                 timestamp,
                 &target_name,
                 trigger,
                 &mode_label,
                 started.elapsed().as_millis() as u64,
+                format!("初始化主盘目录失败：{err}"),
+                Some(err),
             );
         }
-        return make_error_record(
-            id,
-            timestamp,
-            &target_name,
-            trigger,
-            &mode_label,
-            started.elapsed().as_millis() as u64,
-            format!("初始化主盘目录失败：{err}"),
-            Some(err),
-        );
+        mark_dir_ensured(dir_cache_key.clone());
     }
 
     let bisync_workdir = data_dir.join("bisync").join(format!("{}_{}", target.id, folder.id));
@@ -1416,13 +2129,15 @@ where
         );
     }
 
+    let include_subdirs = folder.normalized_include_subdirs();
     let pair_key = format!(
-        "{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}",
         folder.local_dir.trim(),
         target.protocol.trim(),
         target.sanitized_remote_dir(),
         cfg.crypt_enabled,
-        subdir
+        subdir,
+        include_subdirs.join("\u{001f}")
     );
     let pair_key_path = bisync_workdir.join(".pair_key");
     let prev_key = std::fs::read_to_string(&pair_key_path).unwrap_or_default();
@@ -1431,7 +2146,7 @@ where
             for entry in entries.flatten() {
                 let p = entry.path();
                 if let Some(ext) = p.extension().and_then(|s| s.to_str()) {
-                    if ext == "lst" || ext == "lck" {
+                    if ext == "lst" || ext == "lck" || ext == "md5" {
                         let _ = std::fs::remove_file(p);
                     }
                 }
@@ -1439,6 +2154,29 @@ where
         }
     }
     let _ = std::fs::write(&pair_key_path, pair_key.as_bytes());
+
+    let filters_file_path = bisync_workdir.join("filters.txt");
+    let filters_file_arg = if !include_subdirs.is_empty() {
+        let lines = build_include_subdir_filter_lines(&include_subdirs);
+        if let Err(e) = std::fs::write(&filters_file_path, format!("{}\n", lines.join("\n"))) {
+            job_ctrl.clear().await;
+            return make_error_record(
+                id,
+                timestamp,
+                &target_name,
+                trigger,
+                &mode_label,
+                started.elapsed().as_millis() as u64,
+                format!("写入双向同步过滤规则失败: {e}"),
+                None,
+            );
+        }
+        Some(filters_file_path.to_string_lossy().to_string())
+    } else {
+        let _ = std::fs::remove_file(&filters_file_path);
+        let _ = std::fs::remove_file(bisync_workdir.join("filters.txt.md5"));
+        None
+    };
 
     let has_prior_listing = std::fs::read_dir(&bisync_workdir)
         .map(|entries| {
@@ -1470,6 +2208,12 @@ where
         "--resilient".to_string(),
         "--recover".to_string(),
     ];
+    if let Some(flt_path) = filters_file_arg {
+        args.push("--filters-file".to_string());
+        args.push(flt_path);
+        #[cfg(windows)]
+        args.push("--ignore-case".to_string());
+    }
 
     if !has_prior_listing {
         args.push("--resync".to_string());
@@ -1477,7 +2221,7 @@ where
         args.push("newer".to_string());
     }
 
-    args.extend(common_transfer_flags());
+    args.extend(transfer_flags_for_target(target));
 
     let record = execute_rclone_transfer(
         &rclone_exe,
@@ -1507,18 +2251,1260 @@ where
         }
     }
 
-    let retention_days = cfg.clamped_retention_days();
-    if record.status == "success" && retention_days > 0 {
-        let _ = cleanup_expired_archive(
+    let retention_days = target.clamped_retention_days();
+    let max_versions = target.clamped_max_versions();
+    if record.status == "success" && (retention_days > 0 || max_versions > 0) {
+        let _ = prune_history_remote(
             &rclone_exe,
             &spec.envs,
             &spec.history_remote,
-            &format!("{retention_days}d"),
+            retention_days,
+            max_versions,
+            Local::now().naive_local(),
         )
         .await;
     }
 
     record
+}
+
+fn is_remote_not_found(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    lower.contains("directory not found")
+        || lower.contains("object not found")
+        || lower.contains("not found")
+        || lower.contains("doesn't exist")
+        || lower.contains("no such file or directory")
+}
+
+pub fn sanitize_cloud_rel_path(raw: &str) -> Result<String, String> {
+    if raw.contains('\\') {
+        return Err("云端路径包含不支持的反斜杠字符".to_string());
+    }
+    let trimmed = raw.trim_matches('/');
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    let mut segments = Vec::new();
+    for seg in trimmed.split('/') {
+        if seg.is_empty() || seg == "." || seg == ".." || seg.chars().any(|c| c.is_control()) {
+            return Err("云端路径包含非法目录段".to_string());
+        }
+        segments.push(seg);
+    }
+    Ok(segments.join("/"))
+}
+
+fn validate_single_cloud_name(raw: &str) -> Result<String, String> {
+    // 保留云端条目的原始首尾空格，防止改写文件名后误操作同名兄弟对象。
+    if raw.is_empty()
+        || raw == "."
+        || raw == ".."
+        || raw.contains('/')
+        || raw.contains('\\')
+        || raw.chars().any(|c| c.is_control())
+    {
+        return Err("文件或文件夹名称不合法".to_string());
+    }
+    Ok(raw.to_string())
+}
+
+fn join_area_remote(spec: &TargetEnvSpec, area: CloudArea, clean_rel: &str) -> String {
+    let root = match area {
+        CloudArea::Sync => &spec.sync_root,
+        CloudArea::Storage => &spec.storage_root,
+        CloudArea::History => &spec.history_root,
+    };
+    if clean_rel.is_empty() {
+        root.clone()
+    } else {
+        format!("{root}/{clean_rel}")
+    }
+}
+
+fn check_crypt_ready(cfg: &AppConfig) -> Result<(), String> {
+    if cfg.crypt_enabled && cfg.crypt_password.trim().is_empty() {
+        return Err("已开启端到端加密，请先到「设置」填写或生成加密主密码".to_string());
+    }
+    Ok(())
+}
+
+fn rcd_join_area_root(roots: &crate::rcd::RcdRoots, area: CloudArea, clean_rel: &str) -> String {
+    let root = match area {
+        CloudArea::Sync => &roots.sync_root,
+        CloudArea::Storage => &roots.storage_root,
+        CloudArea::History => &roots.history_root,
+    };
+    if clean_rel.is_empty() {
+        root.clone()
+    } else {
+        format!("{root}/{clean_rel}")
+    }
+}
+
+fn sort_and_build_cloud_items(
+    raw_items: Vec<(String, i64, String, bool)>,
+    area: CloudArea,
+    clean_rel: &str,
+) -> Vec<RemoteFileItem> {
+    let mut items: Vec<RemoteFileItem> = raw_items
+        .into_iter()
+        .map(|(name, size, mod_time, is_dir)| {
+            let rel_full = if clean_rel.is_empty() {
+                name.clone()
+            } else {
+                format!("{clean_rel}/{name}")
+            };
+            RemoteFileItem {
+                path: rel_full,
+                name,
+                size,
+                mod_time,
+                is_dir,
+            }
+        })
+        .collect();
+
+    // 回收站时间戳层按最新归档倒序排，其余按文件夹在前、名称升序排。
+    let all_dirs_are_stamps = area == CloudArea::History
+        && !items.is_empty()
+        && items.iter().all(|i| {
+            i.is_dir && NaiveDateTime::parse_from_str(&i.name, "%Y-%m-%d_%H%M%S").is_ok()
+        });
+
+    items.sort_by(|a, b| {
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then_with(|| {
+                if all_dirs_are_stamps {
+                    b.name.cmp(&a.name)
+                } else {
+                    a.name.to_lowercase().cmp(&b.name.to_lowercase())
+                }
+            })
+    });
+    items
+}
+
+/// 懒加载浏览指定云端区域的单层目录内容（不递归全盘）；优先走按需 rcd 长连接消除进程冷启与 TLS 握手开销。
+pub async fn browse_cloud_dir(
+    cfg: &AppConfig,
+    target: &CloudTarget,
+    area: CloudArea,
+    rel_path: &str,
+) -> Result<Vec<RemoteFileItem>, String> {
+    check_crypt_ready(cfg)?;
+    let clean_rel = sanitize_cloud_rel_path(rel_path)?;
+    let rclone_exe = find_rclone_exe_with_override(&cfg.rclone_path)?;
+
+    // 优先通过按需唤醒的 rclone rcd 复用长连接直接查询，大幅压缩浏览延迟。
+    let rcd = crate::rcd::rcd_manager();
+    match rcd
+        .call_sync(&rclone_exe, cfg, target, "operations/list", |roots| {
+            serde_json::json!({
+                "fs": rcd_join_area_root(roots, area, &clean_rel),
+                "remote": "",
+                "opt": { "noMimeType": true }
+            })
+        })
+        .await
+    {
+        Ok(val) => {
+            if let Some(arr) = val.get("list").and_then(serde_json::Value::as_array) {
+                let raw_items = arr
+                    .iter()
+                    .filter_map(|v| {
+                        let name = v.get("Name")?.as_str()?.to_string();
+                        let size = v.get("Size").and_then(serde_json::Value::as_i64).unwrap_or(0);
+                        let mod_time = v
+                            .get("ModTime")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let is_dir = v
+                            .get("IsDir")
+                            .and_then(serde_json::Value::as_bool)
+                            .unwrap_or(false);
+                        Some((name, size, mod_time, is_dir))
+                    })
+                    .collect();
+                return Ok(sort_and_build_cloud_items(raw_items, area, &clean_rel));
+            }
+            // 返回结构缺少 list 字段时不误判为空目录，透明回退 CLI 重新读取。
+        }
+        Err(e) if e.is_not_found() => return Ok(Vec::new()),
+        Err(e) if e.status != 0 => return Err(e.translated()),
+        Err(_) => {
+            // 本地加速引擎不可用时透明回退 CLI，保证可用性。
+        }
+    }
+
+    let spec = build_target_envs(&rclone_exe, cfg, target, "")?;
+    let remote = join_area_remote(&spec, area, &clean_rel);
+
+    let mut cmd = Command::new(&rclone_exe);
+    cmd.args([
+        "--config",
+        NULL_CONFIG,
+        "lsjson",
+        &remote,
+        "--no-mimetype",
+        "--contimeout",
+        "15s",
+        "--timeout",
+        "30s",
+        "--retries",
+        "2",
+    ])
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+    configure_tokio_cmd(&mut cmd);
+    for (k, v) in &spec.envs {
+        cmd.env(k, v);
+    }
+
+    let out = cmd
+        .output()
+        .await
+        .map_err(|e| format!("读取云端目录失败: {e}"))?;
+    if !out.status.success() {
+        let err_raw = String::from_utf8_lossy(&out.stderr).to_string();
+        if is_remote_not_found(&err_raw) {
+            return Ok(Vec::new());
+        }
+        return Err(translate_error(&err_raw));
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct RawEntry {
+        name: String,
+        size: i64,
+        mod_time: String,
+        is_dir: bool,
+    }
+    let raw_items: Vec<RawEntry> =
+        serde_json::from_slice(&out.stdout).map_err(|e| format!("解析云端目录失败: {e}"))?;
+
+    let tuples = raw_items
+        .into_iter()
+        .map(|i| (i.name, i.size, i.mod_time, i.is_dir))
+        .collect();
+    Ok(sort_and_build_cloud_items(tuples, area, &clean_rel))
+}
+
+/// 在独立仓库（storage/）中新建文件夹。
+pub async fn create_storage_dir(
+    cfg: &AppConfig,
+    target: &CloudTarget,
+    parent_rel_path: &str,
+    folder_name: &str,
+) -> Result<(), String> {
+    check_crypt_ready(cfg)?;
+    let clean_parent = sanitize_cloud_rel_path(parent_rel_path)?;
+    let trimmed = folder_name.trim();
+    let clean_name = SyncFolder::sanitize_subdir_segment(trimmed);
+    if trimmed.is_empty() || clean_name.is_empty() || clean_name != trimmed {
+        return Err("文件夹名称不合法，不能包含斜杠、特殊符号或保留名".to_string());
+    }
+
+    let rclone_exe = find_rclone_exe_with_override(&cfg.rclone_path)?;
+    let full_rel = if clean_parent.is_empty() {
+        clean_name
+    } else {
+        format!("{clean_parent}/{clean_name}")
+    };
+
+    if target.protocol.trim() == "local" {
+        let _ = std::fs::create_dir_all(target.sanitized_remote_dir());
+    }
+
+    let rcd = crate::rcd::rcd_manager();
+    match rcd
+        .call_sync(&rclone_exe, cfg, target, "operations/mkdir", |roots| {
+            serde_json::json!({
+                "fs": roots.storage_root,
+                "remote": full_rel,
+            })
+        })
+        .await
+    {
+        Ok(_) => return Ok(()),
+        Err(e) if e.status != 0 && !e.is_not_found() => {
+            // 若是缺少远端根目录等 404/409 问题则回退下面完整补建，其余明确权限/限流错直接返回。
+            let lower = e.raw.to_ascii_lowercase();
+            if !lower.contains("409") && !lower.contains("conflict") && !lower.contains("nosuchbucket") {
+                return Err(e.translated());
+            }
+        }
+        Err(_) => {}
+    }
+
+    let spec = build_target_envs(&rclone_exe, cfg, target, "")?;
+    ensure_base_remote_dirs(&rclone_exe, &spec, target, None).await?;
+    ensure_remote_subpath_dirs(&rclone_exe, &spec.envs, &spec.storage_root, &full_rel, None).await
+}
+
+/// 执行单次 rclone 轻操作并支持通过 ActiveJobControl 中途取消。
+async fn run_rclone_op_with_cancel(
+    rclone_exe: &Path,
+    envs: &[(String, String)],
+    args: &[&str],
+    err_prefix: &str,
+    mut ctrl: Option<(&Arc<ActiveJobControl>, &mut watch::Receiver<bool>)>,
+) -> Result<(), String> {
+    if let Some((_, rx)) = ctrl.as_ref() {
+        if *rx.borrow() {
+            return Err("CANCELLED".to_string());
+        }
+    }
+
+    let mut cmd = Command::new(rclone_exe);
+    cmd.args(args).stdout(Stdio::null()).stderr(Stdio::piped());
+    configure_tokio_cmd(&mut cmd);
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+
+    let mut child = cmd.spawn().map_err(|e| format!("{err_prefix}: {e}"))?;
+    if let Some((jc, _)) = ctrl.as_ref() {
+        jc.set_pid(child.id()).await;
+    }
+
+    let stderr_pipe = child.stderr.take();
+    let stderr_task = tokio::spawn(async move {
+        use tokio::io::AsyncReadExt;
+        let mut buf = Vec::new();
+        if let Some(mut s) = stderr_pipe {
+            let _ = s.read_to_end(&mut buf).await;
+        }
+        String::from_utf8_lossy(&buf).to_string()
+    });
+
+    let status = if let Some((jc, rx)) = ctrl.as_mut() {
+        loop {
+            tokio::select! {
+                changed = rx.changed() => {
+                    if changed.is_err() || *rx.borrow() {
+                        if let Some(pid) = child.id() {
+                            kill_process_tree(pid);
+                        }
+                        let _ = child.kill().await;
+                        let _ = child.wait().await;
+                        jc.set_pid(None).await;
+                        stderr_task.abort();
+                        return Err("CANCELLED".to_string());
+                    }
+                }
+                res = child.wait() => break res,
+            }
+        }
+    } else {
+        child.wait().await
+    }
+    .map_err(|e| format!("{err_prefix}: {e}"))?;
+
+    if let Some((jc, _)) = ctrl.as_ref() {
+        jc.set_pid(None).await;
+    }
+
+    if !status.success() {
+        let err_raw = stderr_task.await.unwrap_or_default();
+        return Err(translate_error(err_raw.trim()));
+    }
+    Ok(())
+}
+
+/// 删除独立仓库（storage/）中的文件或文件夹；若当前目标启用了回收站，则先移入 history/storage/。
+pub async fn delete_storage_items(
+    cfg: &AppConfig,
+    target: &CloudTarget,
+    base_rel_path: &str,
+    items: &[CloudItemRef],
+) -> Result<usize, String> {
+    delete_storage_items_with_progress(cfg, target, base_rel_path, items, None, true, |_| {}).await
+}
+
+/// 后台异步清理指定目标的独立仓库回收站超期/超版本旧文件（不阻塞前台交互）。
+pub async fn prune_storage_history_for_target(cfg: AppConfig, target: CloudTarget) {
+    if !target.history_enabled {
+        return;
+    }
+    let retention_days = target.clamped_retention_days();
+    let max_versions = target.clamped_max_versions();
+    if retention_days == 0 && max_versions == 0 {
+        return;
+    }
+    let Ok(rclone_exe) = find_rclone_exe_with_override(&cfg.rclone_path) else {
+        return;
+    };
+    let Ok(spec) = build_target_envs(&rclone_exe, &cfg, &target, "") else {
+        return;
+    };
+    let _ = prune_history_remote(
+        &rclone_exe,
+        &spec.envs,
+        &spec.history_storage_root,
+        retention_days,
+        max_versions,
+        Local::now().naive_local(),
+    )
+    .await;
+}
+
+/// 带实时步骤进度与取消支持的独立仓库删除（支持移入回收站或永久删除）。
+pub async fn delete_storage_items_with_progress<F>(
+    cfg: &AppConfig,
+    target: &CloudTarget,
+    base_rel_path: &str,
+    items: &[CloudItemRef],
+    job_ctrl: Option<Arc<ActiveJobControl>>,
+    prune_inline: bool,
+    on_progress: F,
+) -> Result<usize, String>
+where
+    F: Fn(SyncProgressEvent),
+{
+    check_crypt_ready(cfg)?;
+    if items.is_empty() {
+        return Err("请先勾选要删除的文件或文件夹".to_string());
+    }
+    let clean_base = sanitize_cloud_rel_path(base_rel_path)?;
+    let rclone_exe = find_rclone_exe_with_override(&cfg.rclone_path)?;
+    let spec = build_target_envs(&rclone_exe, cfg, target, "")?;
+    let stamp = Local::now().format("%Y-%m-%d_%H%M%S").to_string();
+    let total = items.len();
+    let trigger = if target.history_enabled {
+        "移入回收站".to_string()
+    } else {
+        "永久删除".to_string()
+    };
+
+    let emit = |percent: f64, done: usize, action: String| {
+        on_progress(SyncProgressEvent {
+            phase: "deleting".to_string(),
+            target_name: target.name.clone(),
+            trigger: trigger.clone(),
+            current_file: action,
+            bytes: 0,
+            total_bytes: 0,
+            transfers: done as u64,
+            total_transfers: total as u64,
+            checks: 0,
+            total_checks: 0,
+            deleted_or_archived: done as u64,
+            speed: 0.0,
+            eta: None,
+            percent,
+            is_restore: false,
+        });
+    };
+
+    let mut cancel_rx = match job_ctrl.as_ref() {
+        Some(jc) => Some(jc.begin().await),
+        None => None,
+    };
+
+    let mut deleted = 0usize;
+    let rcd = crate::rcd::rcd_manager();
+    let mut cli_dirs_ready = false;
+    let res: Result<usize, String> = async {
+        emit(
+            5.0,
+            0,
+            if target.history_enabled {
+                "正在连接云端准备移入回收站...".to_string()
+            } else {
+                "正在连接云端准备永久删除...".to_string()
+            },
+        );
+
+        for (idx, item) in items.iter().enumerate() {
+            let clean_name = validate_single_cloud_name(&item.name)?;
+            let rel_item = if clean_base.is_empty() {
+                clean_name.clone()
+            } else {
+                format!("{clean_base}/{clean_name}")
+            };
+            let start_pct = 12.0 + (idx as f64 / total as f64) * 73.0;
+            let action = if target.history_enabled {
+                format!("正在移入回收站 ({}/{}): {}", idx + 1, total, clean_name)
+            } else {
+                format!("正在永久删除 ({}/{}): {}", idx + 1, total, clean_name)
+            };
+            emit(start_pct, deleted, action);
+
+            // 优先走按需 rcd 长连接直接执行移动或删除，无需预建 mkdir 与重复进程冷启。
+            let rcd_res = {
+                let mut ctrl_pair = job_ctrl.as_ref().zip(cancel_rx.as_mut());
+                let ctrl_opt = ctrl_pair.as_mut().map(|(jc, rx)| (*jc, &mut **rx));
+                if target.history_enabled {
+                    if item.is_dir {
+                        rcd.call_cancellable(&rclone_exe, cfg, target, "sync/move", ctrl_opt, |roots| {
+                            let src_fs = format!("{}/{rel_item}", roots.storage_root);
+                            let dst_fs = format!("{}/{stamp}/{rel_item}", roots.history_storage_root);
+                            serde_json::json!({
+                                "srcFs": src_fs,
+                                "dstFs": dst_fs,
+                                "createEmptySrcDirs": true,
+                                "deleteEmptySrcDirs": true,
+                            })
+                        })
+                        .await
+                    } else {
+                        rcd.call_cancellable(&rclone_exe, cfg, target, "operations/movefile", ctrl_opt, |roots| {
+                            let src_fs = if clean_base.is_empty() {
+                                roots.storage_root.clone()
+                            } else {
+                                format!("{}/{clean_base}", roots.storage_root)
+                            };
+                            let dst_fs = if clean_base.is_empty() {
+                                format!("{}/{stamp}", roots.history_storage_root)
+                            } else {
+                                format!("{}/{stamp}/{clean_base}", roots.history_storage_root)
+                            };
+                            serde_json::json!({
+                                "srcFs": src_fs,
+                                "srcRemote": clean_name,
+                                "dstFs": dst_fs,
+                                "dstRemote": clean_name,
+                            })
+                        })
+                        .await
+                    }
+                } else if item.is_dir {
+                    rcd.call_cancellable(&rclone_exe, cfg, target, "operations/purge", ctrl_opt, |roots| {
+                        serde_json::json!({
+                            "fs": roots.storage_root,
+                            "remote": rel_item,
+                        })
+                    })
+                    .await
+                } else {
+                    rcd.call_cancellable(&rclone_exe, cfg, target, "operations/deletefile", ctrl_opt, |roots| {
+                        serde_json::json!({
+                            "fs": roots.storage_root,
+                            "remote": rel_item,
+                        })
+                    })
+                    .await
+                }
+            };
+
+            let need_cli_fallback = match rcd_res {
+                Ok(_) => false,
+                Err(e) if e.raw == "CANCELLED" => return Err("CANCELLED".to_string()),
+                Err(e) if e.status == 0 && !e.submitted => true,
+                Err(e) if e.status == 0 => {
+                    return Err(format!(
+                        "云端删除请求已发出但连接中断（{}），请刷新当前目录确认是否已生效后再操作",
+                        e.translated()
+                    ));
+                }
+                Err(e) => return Err(e.translated()),
+            };
+
+            if need_cli_fallback {
+                let src_remote = format!("{}/{rel_item}", spec.storage_root);
+                if target.history_enabled && !cli_dirs_ready {
+                    let mut ctrl_pair = job_ctrl.as_ref().zip(cancel_rx.as_mut());
+                    ensure_base_remote_dirs(
+                        &rclone_exe,
+                        &spec,
+                        target,
+                        ctrl_pair.as_mut().map(|(jc, rx)| (*jc, &mut **rx)),
+                    )
+                    .await?;
+                    let hist_base_rel = if clean_base.is_empty() {
+                        format!("storage/{stamp}")
+                    } else {
+                        format!("storage/{stamp}/{clean_base}")
+                    };
+                    let mut ctrl_pair = job_ctrl.as_ref().zip(cancel_rx.as_mut());
+                    ensure_remote_subpath_dirs(
+                        &rclone_exe,
+                        &spec.envs,
+                        &spec.history_root,
+                        &hist_base_rel,
+                        ctrl_pair.as_mut().map(|(jc, rx)| (*jc, &mut **rx)),
+                    )
+                    .await?;
+                    cli_dirs_ready = true;
+                }
+
+                let mut ctrl_pair = job_ctrl.as_ref().zip(cancel_rx.as_mut());
+                if target.history_enabled {
+                    let dst_remote = format!("{}/{stamp}/{rel_item}", spec.history_storage_root);
+                    let mut owned_args = vec![
+                        "--config".to_string(),
+                        NULL_CONFIG.to_string(),
+                        if item.is_dir { "move" } else { "moveto" }.to_string(),
+                        src_remote,
+                        dst_remote,
+                        "--contimeout".to_string(),
+                        "15s".to_string(),
+                        "--timeout".to_string(),
+                        "60s".to_string(),
+                        "--retries".to_string(),
+                        "2".to_string(),
+                    ];
+                    if item.is_dir {
+                        owned_args.push("--create-empty-src-dirs".to_string());
+                        owned_args.push("--delete-empty-src-dirs".to_string());
+                    }
+                    let arg_refs: Vec<&str> = owned_args.iter().map(String::as_str).collect();
+                    run_rclone_op_with_cancel(
+                        &rclone_exe,
+                        &spec.envs,
+                        &arg_refs,
+                        "移入回收站失败",
+                        ctrl_pair.as_mut().map(|(jc, rx)| (*jc, &mut **rx)),
+                    )
+                    .await?;
+                } else {
+                    let subcmd = if item.is_dir { "purge" } else { "deletefile" };
+                    run_rclone_op_with_cancel(
+                        &rclone_exe,
+                        &spec.envs,
+                        &[
+                            "--config",
+                            NULL_CONFIG,
+                            subcmd,
+                            &src_remote,
+                            "--contimeout",
+                            "15s",
+                            "--timeout",
+                            "60s",
+                            "--retries",
+                            "2",
+                        ],
+                        "删除云端项目失败",
+                        ctrl_pair.as_mut().map(|(jc, rx)| (*jc, &mut **rx)),
+                    )
+                    .await?;
+                }
+            }
+
+            deleted += 1;
+            let done_pct = 12.0 + (deleted as f64 / total as f64) * 73.0;
+            let done_msg = if target.history_enabled {
+                format!("已移入回收站 ({deleted}/{total}): {clean_name}")
+            } else {
+                format!("已永久删除 ({deleted}/{total}): {clean_name}")
+            };
+            emit(done_pct, deleted, done_msg);
+        }
+
+        if prune_inline && target.history_enabled {
+            let retention_days = target.clamped_retention_days();
+            let max_versions = target.clamped_max_versions();
+            if retention_days > 0 || max_versions > 0 {
+                emit(90.0, deleted, "正在按保留上限检查并清理回收站旧文件...".to_string());
+                let _ = prune_history_remote(
+                    &rclone_exe,
+                    &spec.envs,
+                    &spec.history_storage_root,
+                    retention_days,
+                    max_versions,
+                    Local::now().naive_local(),
+                )
+                .await;
+            }
+        }
+
+        emit(
+            100.0,
+            deleted,
+            if target.history_enabled {
+                format!("已完成：已将 {deleted} 项移入回收站")
+            } else {
+                format!("已完成：已永久删除 {deleted} 项")
+            },
+        );
+        Ok(deleted)
+    }
+    .await;
+
+    if let Some(jc) = job_ctrl.as_ref() {
+        jc.clear().await;
+    }
+
+    if let Err(ref err) = res {
+        if err.contains("404") || err.contains("不存在") {
+            forget_target_ensured_dirs(&target.id);
+        }
+    }
+
+    match res {
+        Err(e) if e == "CANCELLED" => Err(if deleted > 0 {
+            format!("已取消删除（此前已处理 {deleted} / {total} 项）")
+        } else {
+            "已取消删除操作".to_string()
+        }),
+        other => other,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryRestoreTarget {
+    pub dest_area: CloudArea,
+    /// 目标分区下的完整相对路径（含当前条目名），例如 `Work/doc.txt` 或 `important_backup/doc.txt`。
+    pub dest_rel_path: String,
+    /// 目标分区下的父目录相对路径（不含条目名），例如 `Work` 或 `important_backup`。
+    pub dest_parent_rel: String,
+    /// 若原位已有同名现役版本，覆盖前归档到 history/<backup_history_sub>/<new_stamp>/<backup_item_parent>/。
+    pub backup_history_sub: String,
+    /// 在归档时间戳目录下的父相对路径（不含 sync 的 subdir 前缀），用于保持对称结构。
+    pub backup_parent_rel: String,
+    /// 源时间戳目录路径（如 `storage/2026-12-03_150000` 或 `sync/docs/2026-12-03_150000`），还原后异步清理空目录壳。
+    pub stamp_root_rel: String,
+    pub src_stamp: String,
+}
+
+/// 根据回收站内对称路径反推原始网盘位置（无需本地数据库记录，跨机通用）。
+pub fn parse_history_restore_target(
+    base_rel_path: &str,
+    item_name: &str,
+) -> Result<HistoryRestoreTarget, String> {
+    let clean_base = sanitize_cloud_rel_path(base_rel_path)?;
+    let clean_item = validate_single_cloud_name(item_name)?;
+    let segs: Vec<&str> = clean_base.split('/').filter(|s| !s.is_empty()).collect();
+
+    if segs.len() >= 2 && segs[0] == "storage" {
+        let stamp = segs[1];
+        if NaiveDateTime::parse_from_str(stamp, "%Y-%m-%d_%H%M%S").is_err() {
+            return Err("请先进入具体的时间戳归档目录内，再选择要还原的文件或文件夹".to_string());
+        }
+        let rest = &segs[2..];
+        let dest_parent_rel = rest.join("/");
+        let dest_rel_path = if dest_parent_rel.is_empty() {
+            clean_item
+        } else {
+            format!("{dest_parent_rel}/{clean_item}")
+        };
+        return Ok(HistoryRestoreTarget {
+            dest_area: CloudArea::Storage,
+            dest_rel_path,
+            backup_parent_rel: dest_parent_rel.clone(),
+            dest_parent_rel,
+            backup_history_sub: "storage".to_string(),
+            stamp_root_rel: format!("storage/{stamp}"),
+            src_stamp: stamp.to_string(),
+        });
+    }
+
+    if segs.len() >= 3 && segs[0] == "sync" {
+        let subdir = segs[1];
+        let stamp = segs[2];
+        if NaiveDateTime::parse_from_str(stamp, "%Y-%m-%d_%H%M%S").is_err() {
+            return Err("请先进入具体的时间戳归档目录内，再选择要还原的文件或文件夹".to_string());
+        }
+        let rest = &segs[3..];
+        let sub_rest = rest.join("/");
+        let dest_parent_rel = if sub_rest.is_empty() {
+            subdir.to_string()
+        } else {
+            format!("{subdir}/{sub_rest}")
+        };
+        let dest_rel_path = format!("{dest_parent_rel}/{clean_item}");
+        return Ok(HistoryRestoreTarget {
+            dest_area: CloudArea::Sync,
+            dest_rel_path,
+            dest_parent_rel,
+            backup_history_sub: format!("sync/{subdir}"),
+            backup_parent_rel: sub_rest,
+            stamp_root_rel: format!("sync/{subdir}/{stamp}"),
+            src_stamp: stamp.to_string(),
+        });
+    }
+
+    Err("请先进入具体的时间戳归档目录内，再选择要还原的文件或文件夹".to_string())
+}
+
+/// 将回收站中选中的文件或文件夹原位还原到网盘对应分区（走服务端移动，几乎零流量）。
+pub async fn restore_history_items(
+    cfg: &AppConfig,
+    target: &CloudTarget,
+    base_rel_path: &str,
+    items: &[CloudItemRef],
+) -> Result<usize, String> {
+    restore_history_items_with_progress(cfg, target, base_rel_path, items, None, |_| {}).await
+}
+
+/// 带实时步骤进度与中途取消支持的回收站原位还原。
+pub async fn restore_history_items_with_progress<F>(
+    cfg: &AppConfig,
+    target: &CloudTarget,
+    base_rel_path: &str,
+    items: &[CloudItemRef],
+    job_ctrl: Option<Arc<ActiveJobControl>>,
+    on_progress: F,
+) -> Result<usize, String>
+where
+    F: Fn(SyncProgressEvent),
+{
+    check_crypt_ready(cfg)?;
+    if items.is_empty() {
+        return Err("请先选择要还原的文件或文件夹".to_string());
+    }
+    let clean_base = sanitize_cloud_rel_path(base_rel_path)?;
+    // 先校验全部条目路径合法性，确保处于合法的时间戳目录内。
+    let mut plan = Vec::with_capacity(items.len());
+    for item in items {
+        let info = parse_history_restore_target(&clean_base, &item.name)?;
+        plan.push((item, info));
+    }
+
+    let rclone_exe = find_rclone_exe_with_override(&cfg.rclone_path)?;
+    let spec = build_target_envs(&rclone_exe, cfg, target, "")?;
+    let total = plan.len();
+    let trigger = "回收站还原".to_string();
+
+    let emit = |percent: f64, done: usize, action: String| {
+        on_progress(SyncProgressEvent {
+            phase: "restoring".to_string(),
+            target_name: target.name.clone(),
+            trigger: trigger.clone(),
+            current_file: action,
+            bytes: 0,
+            total_bytes: 0,
+            transfers: done as u64,
+            total_transfers: total as u64,
+            checks: 0,
+            total_checks: 0,
+            deleted_or_archived: 0,
+            speed: 0.0,
+            eta: None,
+            percent,
+            is_restore: true,
+        });
+    };
+
+    let mut cancel_rx = match job_ctrl.as_ref() {
+        Some(jc) => Some(jc.begin().await),
+        None => None,
+    };
+
+    let first_info = plan[0].1.clone();
+    let mut now_dt = Local::now();
+    if now_dt.format("%Y-%m-%d_%H%M%S").to_string() == first_info.src_stamp {
+        now_dt += chrono::Duration::seconds(1);
+    }
+    let backup_stamp = now_dt.format("%Y-%m-%d_%H%M%S").to_string();
+
+    let mut restored = 0usize;
+    let rcd = crate::rcd::rcd_manager();
+    let mut cli_dirs_ready = false;
+    let res: Result<usize, String> = async {
+        emit(5.0, 0, "正在连接云端准备还原...".to_string());
+
+        for (idx, (item, info)) in plan.iter().enumerate() {
+            let clean_name = validate_single_cloud_name(&item.name)?;
+            let start_pct = 12.0 + (idx as f64 / total as f64) * 80.0;
+            emit(
+                start_pct,
+                restored,
+                format!("正在还原 ({}/{}): {}", idx + 1, total, clean_name),
+            );
+
+            // 优先走按需 rcd 长连接直接服务端还原，零预建 mkdir 与零重复进程冷启。
+            let rcd_res = {
+                let mut ctrl_pair = job_ctrl.as_ref().zip(cancel_rx.as_mut());
+                let ctrl_opt = ctrl_pair.as_mut().map(|(jc, rx)| (*jc, &mut **rx));
+                let build_backup_dir = |roots: &crate::rcd::RcdRoots| -> Option<String> {
+                    if !target.history_enabled {
+                        return None;
+                    }
+                    let base_bak = if info.backup_parent_rel.is_empty() {
+                        format!("{}/{}/{backup_stamp}", roots.history_root, info.backup_history_sub)
+                    } else {
+                        format!(
+                            "{}/{}/{backup_stamp}/{}",
+                            roots.history_root, info.backup_history_sub, info.backup_parent_rel
+                        )
+                    };
+                    Some(if item.is_dir {
+                        format!("{base_bak}/{clean_name}")
+                    } else {
+                        base_bak
+                    })
+                };
+
+                if item.is_dir {
+                    rcd.call_cancellable(&rclone_exe, cfg, target, "sync/move", ctrl_opt, |roots| {
+                        let src_fs = format!("{}/{clean_base}/{clean_name}", roots.history_root);
+                        let dst_fs = rcd_join_area_root(roots, info.dest_area, &info.dest_rel_path);
+                        let mut body = serde_json::json!({
+                            "srcFs": src_fs,
+                            "dstFs": dst_fs,
+                            "createEmptySrcDirs": true,
+                            "deleteEmptySrcDirs": true,
+                        });
+                        if let Some(bak) = build_backup_dir(roots) {
+                            body["_config"] = serde_json::json!({ "BackupDir": bak });
+                        }
+                        body
+                    })
+                    .await
+                } else {
+                    rcd.call_cancellable(&rclone_exe, cfg, target, "operations/movefile", ctrl_opt, |roots| {
+                        let src_fs = format!("{}/{clean_base}", roots.history_root);
+                        let dst_fs = rcd_join_area_root(roots, info.dest_area, &info.dest_parent_rel);
+                        let mut body = serde_json::json!({
+                            "srcFs": src_fs,
+                            "srcRemote": clean_name,
+                            "dstFs": dst_fs,
+                            "dstRemote": clean_name,
+                        });
+                        if let Some(bak) = build_backup_dir(roots) {
+                            body["_config"] = serde_json::json!({ "BackupDir": bak });
+                        }
+                        body
+                    })
+                    .await
+                }
+            };
+
+            let need_cli_fallback = match rcd_res {
+                Ok(_) => false,
+                Err(e) if e.raw == "CANCELLED" => return Err("CANCELLED".to_string()),
+                Err(e) if e.status == 0 && !e.submitted => true,
+                Err(e) if e.status == 0 => {
+                    return Err(format!(
+                        "云端还原请求已发出但连接中断（{}），请刷新当前目录确认是否已生效后再操作",
+                        e.translated()
+                    ));
+                }
+                Err(e) => return Err(e.translated()),
+            };
+
+            if need_cli_fallback {
+                if !cli_dirs_ready {
+                    let mut ctrl_pair = job_ctrl.as_ref().zip(cancel_rx.as_mut());
+                    ensure_base_remote_dirs(
+                        &rclone_exe,
+                        &spec,
+                        target,
+                        ctrl_pair.as_mut().map(|(jc, rx)| (*jc, &mut **rx)),
+                    )
+                    .await?;
+                    let dest_root = match first_info.dest_area {
+                        CloudArea::Storage => &spec.storage_root,
+                        CloudArea::Sync => &spec.sync_root,
+                        CloudArea::History => &spec.history_root,
+                    };
+                    let mut ctrl_pair = job_ctrl.as_ref().zip(cancel_rx.as_mut());
+                    ensure_remote_subpath_cached(
+                        cfg,
+                        target,
+                        &rclone_exe,
+                        &spec.envs,
+                        dest_root,
+                        &first_info.dest_parent_rel,
+                        ctrl_pair.as_mut().map(|(jc, rx)| (*jc, &mut **rx)),
+                    )
+                    .await?;
+                    cli_dirs_ready = true;
+                }
+
+                let src_remote = format!("{}/{clean_base}/{clean_name}", spec.history_root);
+                let dst_remote = join_area_remote(&spec, info.dest_area, &info.dest_rel_path);
+                let backup_dir_arg = if target.history_enabled {
+                    let base_bak = if info.backup_parent_rel.is_empty() {
+                        format!("{}/{}/{backup_stamp}", spec.history_root, info.backup_history_sub)
+                    } else {
+                        format!(
+                            "{}/{}/{backup_stamp}/{}",
+                            spec.history_root, info.backup_history_sub, info.backup_parent_rel
+                        )
+                    };
+                    Some(if item.is_dir {
+                        format!("{base_bak}/{clean_name}")
+                    } else {
+                        base_bak
+                    })
+                } else {
+                    None
+                };
+
+                let mut owned_args: Vec<String> = vec![
+                    "--config".to_string(),
+                    NULL_CONFIG.to_string(),
+                    if item.is_dir { "move" } else { "moveto" }.to_string(),
+                    src_remote,
+                    dst_remote,
+                    "--contimeout".to_string(),
+                    "15s".to_string(),
+                    "--timeout".to_string(),
+                    "60s".to_string(),
+                    "--retries".to_string(),
+                    "2".to_string(),
+                ];
+                if item.is_dir {
+                    owned_args.push("--create-empty-src-dirs".to_string());
+                    owned_args.push("--delete-empty-src-dirs".to_string());
+                }
+                if let Some(bak) = backup_dir_arg {
+                    owned_args.push("--backup-dir".to_string());
+                    owned_args.push(bak);
+                }
+                let arg_refs: Vec<&str> = owned_args.iter().map(String::as_str).collect();
+                let mut ctrl_pair = job_ctrl.as_ref().zip(cancel_rx.as_mut());
+                run_rclone_op_with_cancel(
+                    &rclone_exe,
+                    &spec.envs,
+                    &arg_refs,
+                    "还原回收站项目失败",
+                    ctrl_pair.as_mut().map(|(jc, rx)| (*jc, &mut **rx)),
+                )
+                .await?;
+            }
+
+            restored += 1;
+            let done_pct = 12.0 + (restored as f64 / total as f64) * 80.0;
+            emit(
+                done_pct,
+                restored,
+                format!("已还原 ({restored}/{total}): {clean_name}"),
+            );
+        }
+
+        emit(100.0, restored, format!("已完成：已还原 {restored} 项到网盘原位置"));
+        Ok(restored)
+    }
+    .await;
+
+    if let Some(jc) = job_ctrl.as_ref() {
+        jc.clear().await;
+    }
+
+    // 还原完成后仅沿当前操作路径自底向上尝试删除变空的祖先空壳（不递归清理其他未选中的空子目录）。
+    if restored > 0 {
+        let exe_bg = rclone_exe.clone();
+        let cfg_bg = cfg.clone();
+        let target_bg = target.clone();
+        let start_rel_bg = clean_base.clone();
+        let stop_rel_bg = first_info.stamp_root_rel.clone();
+        tokio::spawn(async move {
+            cleanup_empty_history_ancestors(exe_bg, cfg_bg, target_bg, start_rel_bg, stop_rel_bg).await;
+        });
+    }
+
+    match res {
+        Err(e) if e == "CANCELLED" => Err(if restored > 0 {
+            format!("已取消还原（此前已还原 {restored} / {total} 项）")
+        } else {
+            "已取消还原操作".to_string()
+        }),
+        other => other,
+    }
+}
+
+/// 仅沿当前操作目录自底向上清理变空的祖先目录（直到时间戳根为止），避免递归误删同批次内其他未选中的空子目录。
+async fn cleanup_empty_history_ancestors(
+    rclone_exe: PathBuf,
+    cfg: AppConfig,
+    target: CloudTarget,
+    start_rel: String,
+    stop_rel: String,
+) {
+    let mut cur = start_rel;
+    loop {
+        if cur.is_empty() || !cur.starts_with(&stop_rel) {
+            break;
+        }
+        let res = crate::rcd::rcd_manager()
+            .call_sync(&rclone_exe, &cfg, &target, "operations/rmdir", |roots| {
+                serde_json::json!({
+                    "fs": roots.history_root,
+                    "remote": cur,
+                })
+            })
+            .await;
+        if res.is_err() || cur == stop_rel {
+            break;
+        }
+        match cur.rsplit_once('/') {
+            Some((parent, _)) => cur = parent.to_string(),
+            None => break,
+        }
+    }
+}
+
+/// 手动彻底删除回收站（history/）中的文件、文件夹或整条时间戳快照（不可撤销）。
+pub async fn delete_history_items(
+    cfg: &AppConfig,
+    target: &CloudTarget,
+    base_rel_path: &str,
+    items: &[CloudItemRef],
+) -> Result<usize, String> {
+    delete_history_items_with_progress(cfg, target, base_rel_path, items, None, |_| {}).await
+}
+
+/// 带实时步骤进度与中途取消支持的回收站彻底删除（优先走按需 rcd 长连接）。
+pub async fn delete_history_items_with_progress<F>(
+    cfg: &AppConfig,
+    target: &CloudTarget,
+    base_rel_path: &str,
+    items: &[CloudItemRef],
+    job_ctrl: Option<Arc<ActiveJobControl>>,
+    on_progress: F,
+) -> Result<usize, String>
+where
+    F: Fn(SyncProgressEvent),
+{
+    check_crypt_ready(cfg)?;
+    if items.is_empty() {
+        return Err("请先选择要彻底删除的回收站项目".to_string());
+    }
+    let clean_base = sanitize_cloud_rel_path(base_rel_path)?;
+    let rclone_exe = find_rclone_exe_with_override(&cfg.rclone_path)?;
+    let spec = build_target_envs(&rclone_exe, cfg, target, "")?;
+    let total = items.len();
+    let trigger = "彻底删除回收站".to_string();
+
+    let emit = |percent: f64, done: usize, action: String| {
+        on_progress(SyncProgressEvent {
+            phase: "deleting".to_string(),
+            target_name: target.name.clone(),
+            trigger: trigger.clone(),
+            current_file: action,
+            bytes: 0,
+            total_bytes: 0,
+            transfers: done as u64,
+            total_transfers: total as u64,
+            checks: 0,
+            total_checks: 0,
+            deleted_or_archived: done as u64,
+            speed: 0.0,
+            eta: None,
+            percent,
+            is_restore: false,
+        });
+    };
+
+    let mut cancel_rx = match job_ctrl.as_ref() {
+        Some(jc) => Some(jc.begin().await),
+        None => None,
+    };
+
+    let mut deleted = 0usize;
+    let rcd = crate::rcd::rcd_manager();
+    let res: Result<usize, String> = async {
+        emit(5.0, 0, "正在连接云端准备彻底删除...".to_string());
+
+        for (idx, item) in items.iter().enumerate() {
+            let clean_name = validate_single_cloud_name(&item.name)?;
+            let rel_item = if clean_base.is_empty() {
+                clean_name.clone()
+            } else {
+                format!("{clean_base}/{clean_name}")
+            };
+            let start_pct = 12.0 + (idx as f64 / total as f64) * 80.0;
+            emit(
+                start_pct,
+                deleted,
+                format!("正在彻底删除 ({}/{}): {}", idx + 1, total, clean_name),
+            );
+
+            let rcd_res = {
+                let mut ctrl_pair = job_ctrl.as_ref().zip(cancel_rx.as_mut());
+                let ctrl_opt = ctrl_pair.as_mut().map(|(jc, rx)| (*jc, &mut **rx));
+                let endpoint = if item.is_dir {
+                    "operations/purge"
+                } else {
+                    "operations/deletefile"
+                };
+                rcd.call_cancellable(&rclone_exe, cfg, target, endpoint, ctrl_opt, |roots| {
+                    serde_json::json!({
+                        "fs": roots.history_root,
+                        "remote": rel_item,
+                    })
+                })
+                .await
+            };
+
+            let need_cli_fallback = match rcd_res {
+                Ok(_) => false,
+                Err(e) if e.raw == "CANCELLED" => return Err("CANCELLED".to_string()),
+                Err(e) if e.status == 0 && !e.submitted => true,
+                Err(e) if e.status == 0 => {
+                    return Err(format!(
+                        "回收站删除请求已发出但连接中断（{}），请刷新当前目录确认是否已生效后再操作",
+                        e.translated()
+                    ));
+                }
+                Err(e) => return Err(e.translated()),
+            };
+
+            if need_cli_fallback {
+                let src_remote = format!("{}/{rel_item}", spec.history_root);
+                let subcmd = if item.is_dir { "purge" } else { "deletefile" };
+                let mut ctrl_pair = job_ctrl.as_ref().zip(cancel_rx.as_mut());
+                run_rclone_op_with_cancel(
+                    &rclone_exe,
+                    &spec.envs,
+                    &[
+                        "--config",
+                        NULL_CONFIG,
+                        subcmd,
+                        &src_remote,
+                        "--contimeout",
+                        "15s",
+                        "--timeout",
+                        "60s",
+                        "--retries",
+                        "2",
+                    ],
+                    "彻底删除回收站项目失败",
+                    ctrl_pair.as_mut().map(|(jc, rx)| (*jc, &mut **rx)),
+                )
+                .await?;
+            }
+
+            deleted += 1;
+            let done_pct = 12.0 + (deleted as f64 / total as f64) * 80.0;
+            emit(
+                done_pct,
+                deleted,
+                format!("已彻底删除 ({deleted}/{total}): {clean_name}"),
+            );
+        }
+
+        emit(100.0, deleted, format!("已完成：已彻底删除 {deleted} 项"));
+        Ok(deleted)
+    }
+    .await;
+
+    if let Some(jc) = job_ctrl.as_ref() {
+        jc.clear().await;
+    }
+
+    if deleted > 0 {
+        // 若用户删除了顶层 history/storage 或 history/sync，失效目录缓存以便下次自动重建。
+        if clean_base.is_empty() {
+            forget_target_ensured_dirs(&target.id);
+        } else if let Ok(info) = parse_history_restore_target(&clean_base, "_probe") {
+            let exe_bg = rclone_exe.clone();
+            let cfg_bg = cfg.clone();
+            let target_bg = target.clone();
+            let start_rel_bg = clean_base.clone();
+            let stop_rel_bg = info.stamp_root_rel;
+            tokio::spawn(async move {
+                cleanup_empty_history_ancestors(exe_bg, cfg_bg, target_bg, start_rel_bg, stop_rel_bg)
+                    .await;
+            });
+        }
+    }
+
+    match res {
+        Err(e) if e == "CANCELLED" => Err(if deleted > 0 {
+            format!("已取消删除（此前已彻底删除 {deleted} / {total} 项）")
+        } else {
+            "已取消删除操作".to_string()
+        }),
+        other => other,
+    }
 }
 
 pub async fn list_remote_files(
@@ -1589,6 +3575,622 @@ pub async fn list_remote_files(
         .collect())
 }
 
+/// 从任意云端区域下载勾选的文件/文件夹（未勾选则下载当前整个目录）。
+pub async fn download_cloud_items_with_progress<F>(
+    cfg: &AppConfig,
+    target: &CloudTarget,
+    area: CloudArea,
+    base_rel_path: &str,
+    selected_items: &[CloudItemRef],
+    target_dir: &str,
+    job_ctrl: Arc<ActiveJobControl>,
+    on_progress: F,
+) -> SyncRecord
+where
+    F: Fn(SyncProgressEvent),
+{
+    let started = Instant::now();
+    let timestamp = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let id = Local::now().format("%Y%m%d%H%M%S%3f").to_string();
+    let trigger = format!("云端下载 · {}", area.label());
+    let mode_label = "解密下载";
+
+    if let Err(e) = check_crypt_ready(cfg) {
+        return make_error_record(id, timestamp, &target.name, &trigger, mode_label, 0, e, None);
+    }
+    let clean_dest = target_dir.trim();
+    if clean_dest.is_empty() {
+        return make_error_record(
+            id,
+            timestamp,
+            &target.name,
+            &trigger,
+            mode_label,
+            0,
+            "未选择本地下载目录".to_string(),
+            None,
+        );
+    }
+    if let Err(e) = std::fs::create_dir_all(clean_dest) {
+        return make_error_record(
+            id,
+            timestamp,
+            &target.name,
+            &trigger,
+            mode_label,
+            0,
+            format!("无法创建本地下载目录: {e}"),
+            None,
+        );
+    }
+
+    let clean_base = match sanitize_cloud_rel_path(base_rel_path) {
+        Ok(p) => p,
+        Err(e) => {
+            return make_error_record(id, timestamp, &target.name, &trigger, mode_label, 0, e, None);
+        }
+    };
+
+    let rclone_exe = match find_rclone_exe_with_override(&cfg.rclone_path) {
+        Ok(p) => p,
+        Err(e) => {
+            return make_error_record(id, timestamp, &target.name, &trigger, mode_label, 0, e, None);
+        }
+    };
+
+    let spec = match build_target_envs(&rclone_exe, cfg, target, "") {
+        Ok(s) => s,
+        Err(e) => {
+            return make_error_record(id, timestamp, &target.name, &trigger, mode_label, 0, e, None);
+        }
+    };
+
+    let base_remote = join_area_remote(&spec, area, &clean_base);
+
+    // 构建单步或多步下载清单：勾选文件合并走 --files-from-raw，勾选文件夹逐个保持目录名复制。
+    let mut steps: Vec<(String, String, Option<Vec<String>>)> = Vec::new();
+    if selected_items.is_empty() {
+        steps.push((base_remote, clean_dest.to_string(), None));
+    } else {
+        let mut file_names = Vec::new();
+        let mut dir_names = Vec::new();
+        for item in selected_items {
+            let name = match validate_single_cloud_name(&item.name) {
+                Ok(n) => n,
+                Err(e) => {
+                    return make_error_record(
+                        id,
+                        timestamp,
+                        &target.name,
+                        &trigger,
+                        mode_label,
+                        0,
+                        e,
+                        None,
+                    );
+                }
+            };
+            if item.is_dir {
+                dir_names.push(name);
+            } else {
+                file_names.push(name);
+            }
+        }
+        if !file_names.is_empty() {
+            steps.push((base_remote.clone(), clean_dest.to_string(), Some(file_names)));
+        }
+        for dir in dir_names {
+            let dst = Path::new(clean_dest)
+                .join(&dir)
+                .to_string_lossy()
+                .into_owned();
+            steps.push((format!("{base_remote}/{dir}"), dst, None));
+        }
+    }
+
+    let mut total_transferred = 0u64;
+    let mut total_checked = 0u64;
+    let mut total_bytes = 0u64;
+    let mut errors: Vec<String> = Vec::new();
+
+    for (src_remote, dst_local, files_list) in steps {
+        let _tmp_guard = match files_list {
+            Some(lines) => match write_temp_lines_file("dl", &lines) {
+                Ok(g) => Some(g),
+                Err(e) => {
+                    return make_error_record(
+                        id,
+                        timestamp,
+                        &target.name,
+                        &trigger,
+                        mode_label,
+                        started.elapsed().as_millis() as u64,
+                        e,
+                        None,
+                    );
+                }
+            },
+            None => None,
+        };
+
+        let mut args = vec![
+            "--config".to_string(),
+            NULL_CONFIG.to_string(),
+            "copy".to_string(),
+            src_remote,
+            dst_local,
+        ];
+        if let Some(ref guard) = _tmp_guard {
+            args.push("--files-from-raw".to_string());
+            args.push(guard.0.to_string_lossy().into_owned());
+        }
+        args.extend(transfer_flags_for_target(target));
+
+        let cancel_rx = job_ctrl.begin().await;
+        let rec = execute_rclone_transfer(
+            &rclone_exe,
+            &spec.envs,
+            &args,
+            &target.name,
+            &trigger,
+            mode_label,
+            true,
+            started,
+            id.clone(),
+            timestamp.clone(),
+            job_ctrl.clone(),
+            cancel_rx,
+            &on_progress,
+        )
+        .await;
+
+        total_transferred += rec.transferred_files;
+        total_checked += rec.checked_files;
+        total_bytes += rec.transferred_bytes;
+
+        if rec.status == "cancelled" {
+            return make_cancelled_record(
+                id,
+                timestamp,
+                &target.name,
+                &trigger,
+                mode_label,
+                started.elapsed().as_millis() as u64,
+            );
+        }
+        if rec.status != "success" {
+            errors.push(rec.summary);
+        }
+    }
+
+    let duration_ms = started.elapsed().as_millis() as u64;
+    if errors.is_empty() {
+        SyncRecord {
+            id,
+            timestamp,
+            target_name: target.name.clone(),
+            trigger,
+            mode: mode_label.to_string(),
+            status: "success".to_string(),
+            transferred_files: total_transferred,
+            deleted_or_archived: 0,
+            checked_files: total_checked,
+            transferred_bytes: total_bytes,
+            duration_ms,
+            summary: if total_transferred > 0 {
+                format!("已解密下载 {total_transferred} 个文件")
+            } else {
+                "本地已有相同文件，无需重复下载".to_string()
+            },
+            error_detail: None,
+        }
+    } else {
+        let joined = errors.join("；");
+        SyncRecord {
+            id,
+            timestamp,
+            target_name: target.name.clone(),
+            trigger,
+            mode: mode_label.to_string(),
+            status: if total_transferred > 0 {
+                "warning".to_string()
+            } else {
+                "error".to_string()
+            },
+            transferred_files: total_transferred,
+            deleted_or_archived: 0,
+            checked_files: total_checked,
+            transferred_bytes: total_bytes,
+            duration_ms,
+            summary: joined.clone(),
+            error_detail: Some(joined),
+        }
+    }
+}
+
+/// 将任意本机文件或文件夹加密上传到当前目标的独立仓库（storage/）。
+pub async fn upload_to_storage_with_progress<F>(
+    cfg: &AppConfig,
+    target: &CloudTarget,
+    dest_rel_path: &str,
+    local_paths: &[String],
+    job_ctrl: Arc<ActiveJobControl>,
+    on_progress: F,
+) -> SyncRecord
+where
+    F: Fn(SyncProgressEvent),
+{
+    let started = Instant::now();
+    let timestamp = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let id = Local::now().format("%Y%m%d%H%M%S%3f").to_string();
+    let trigger = "仓库上传".to_string();
+    let mode_label = "加密上传";
+
+    if let Err(e) = check_crypt_ready(cfg) {
+        return make_error_record(id, timestamp, &target.name, &trigger, mode_label, 0, e, None);
+    }
+    if local_paths.is_empty() {
+        return make_error_record(
+            id,
+            timestamp,
+            &target.name,
+            &trigger,
+            mode_label,
+            0,
+            "未选择要上传的本地文件或文件夹".to_string(),
+            None,
+        );
+    }
+
+    let clean_dest_rel = match sanitize_cloud_rel_path(dest_rel_path) {
+        Ok(p) => p,
+        Err(e) => {
+            return make_error_record(id, timestamp, &target.name, &trigger, mode_label, 0, e, None);
+        }
+    };
+
+    let rclone_exe = match find_rclone_exe_with_override(&cfg.rclone_path) {
+        Ok(p) => p,
+        Err(e) => {
+            return make_error_record(id, timestamp, &target.name, &trigger, mode_label, 0, e, None);
+        }
+    };
+
+    let spec = match build_target_envs(&rclone_exe, cfg, target, "") {
+        Ok(s) => s,
+        Err(e) => {
+            return make_error_record(id, timestamp, &target.name, &trigger, mode_label, 0, e, None);
+        }
+    };
+
+    // 将本机路径分为按父目录归组的普通文件，以及单独复制的文件夹。
+    let mut files_by_parent: BTreeMap<PathBuf, Vec<String>> = BTreeMap::new();
+    let mut dirs_to_upload: Vec<(PathBuf, String)> = Vec::new();
+    for raw in local_paths {
+        let p = PathBuf::from(raw.trim());
+        let Ok(meta) = std::fs::metadata(&p) else {
+            continue;
+        };
+        let Some(name_os) = p.file_name() else {
+            continue;
+        };
+        let name = name_os.to_string_lossy().to_string();
+        if meta.is_dir() {
+            dirs_to_upload.push((p, name));
+        } else if meta.is_file() {
+            if let Some(parent) = p.parent() {
+                files_by_parent
+                    .entry(parent.to_path_buf())
+                    .or_default()
+                    .push(name);
+            }
+        }
+    }
+
+    if files_by_parent.is_empty() && dirs_to_upload.is_empty() {
+        return make_error_record(
+            id,
+            timestamp,
+            &target.name,
+            &trigger,
+            mode_label,
+            0,
+            "选中的本地文件或文件夹不存在".to_string(),
+            None,
+        );
+    }
+
+    on_progress(SyncProgressEvent {
+        phase: "preparing".to_string(),
+        target_name: target.name.clone(),
+        trigger: trigger.clone(),
+        current_file: format!("正在准备上传到 [{}] 独立仓库...", target.name),
+        bytes: 0,
+        total_bytes: 0,
+        transfers: 0,
+        total_transfers: 0,
+        checks: 0,
+        total_checks: 0,
+        deleted_or_archived: 0,
+        speed: 0.0,
+        eta: None,
+        percent: 0.0,
+        is_restore: false,
+    });
+
+    let mut init_cancel = job_ctrl.begin().await;
+    if let Err(err) = ensure_base_remote_dirs(
+        &rclone_exe,
+        &spec,
+        target,
+        Some((&job_ctrl, &mut init_cancel)),
+    )
+    .await
+    {
+        job_ctrl.clear().await;
+        if err == "CANCELLED" {
+            return make_cancelled_record(
+                id,
+                timestamp,
+                &target.name,
+                &trigger,
+                mode_label,
+                started.elapsed().as_millis() as u64,
+            );
+        }
+        return make_error_record(
+            id,
+            timestamp,
+            &target.name,
+            &trigger,
+            mode_label,
+            started.elapsed().as_millis() as u64,
+            format!("初始化仓库目录失败：{err}"),
+            Some(err),
+        );
+    }
+    if let Err(err) = ensure_remote_subpath_cached(
+        cfg,
+        target,
+        &rclone_exe,
+        &spec.envs,
+        &spec.storage_root,
+        &clean_dest_rel,
+        Some((&job_ctrl, &mut init_cancel)),
+    )
+    .await
+    {
+        job_ctrl.clear().await;
+        if err == "CANCELLED" {
+            return make_cancelled_record(
+                id,
+                timestamp,
+                &target.name,
+                &trigger,
+                mode_label,
+                started.elapsed().as_millis() as u64,
+            );
+        }
+        return make_error_record(
+            id,
+            timestamp,
+            &target.name,
+            &trigger,
+            mode_label,
+            started.elapsed().as_millis() as u64,
+            format!("创建仓库子目录失败：{err}"),
+            Some(err),
+        );
+    }
+    if target.history_enabled {
+        let _ = ensure_remote_subpath_cached(
+            cfg,
+            target,
+            &rclone_exe,
+            &spec.envs,
+            &spec.history_root,
+            "storage",
+            Some((&job_ctrl, &mut init_cancel)),
+        )
+        .await;
+    }
+    job_ctrl.clear().await;
+
+    let dest_remote = join_area_remote(&spec, CloudArea::Storage, &clean_dest_rel);
+    let stamp = Local::now().format("%Y-%m-%d_%H%M%S").to_string();
+    let hist_base = if clean_dest_rel.is_empty() {
+        format!("{}/{stamp}", spec.history_storage_root)
+    } else {
+        format!("{}/{stamp}/{clean_dest_rel}", spec.history_storage_root)
+    };
+
+    let mut total_transferred = 0u64;
+    let mut total_archived = 0u64;
+    let mut total_checked = 0u64;
+    let mut total_bytes = 0u64;
+    let mut errors: Vec<String> = Vec::new();
+
+    for (parent_dir, names) in files_by_parent {
+        let tmp_guard = match write_temp_lines_file("up", &names) {
+            Ok(g) => g,
+            Err(e) => {
+                return make_error_record(
+                    id,
+                    timestamp,
+                    &target.name,
+                    &trigger,
+                    mode_label,
+                    started.elapsed().as_millis() as u64,
+                    e,
+                    None,
+                );
+            }
+        };
+        let mut args = vec![
+            "--config".to_string(),
+            NULL_CONFIG.to_string(),
+            "copy".to_string(),
+            parent_dir.to_string_lossy().into_owned(),
+            dest_remote.clone(),
+            "--files-from-raw".to_string(),
+            tmp_guard.0.to_string_lossy().into_owned(),
+        ];
+        if target.history_enabled {
+            args.push("--backup-dir".to_string());
+            args.push(hist_base.clone());
+        }
+        args.extend(transfer_flags_for_target(target));
+
+        let cancel_rx = job_ctrl.begin().await;
+        let rec = execute_rclone_transfer(
+            &rclone_exe,
+            &spec.envs,
+            &args,
+            &target.name,
+            &trigger,
+            mode_label,
+            false,
+            started,
+            id.clone(),
+            timestamp.clone(),
+            job_ctrl.clone(),
+            cancel_rx,
+            &on_progress,
+        )
+        .await;
+
+        total_transferred += rec.transferred_files;
+        total_archived += rec.deleted_or_archived;
+        total_checked += rec.checked_files;
+        total_bytes += rec.transferred_bytes;
+        if rec.status == "cancelled" {
+            return make_cancelled_record(
+                id,
+                timestamp,
+                &target.name,
+                &trigger,
+                mode_label,
+                started.elapsed().as_millis() as u64,
+            );
+        }
+        if rec.status != "success" {
+            errors.push(rec.summary);
+        }
+    }
+
+    for (dir_path, dir_name) in dirs_to_upload {
+        let dir_remote = format!("{dest_remote}/{dir_name}");
+        let mut args = vec![
+            "--config".to_string(),
+            NULL_CONFIG.to_string(),
+            "copy".to_string(),
+            dir_path.to_string_lossy().into_owned(),
+            dir_remote,
+        ];
+        if target.history_enabled {
+            args.push("--backup-dir".to_string());
+            args.push(format!("{hist_base}/{dir_name}"));
+        }
+        args.extend(transfer_flags_for_target(target));
+
+        let cancel_rx = job_ctrl.begin().await;
+        let rec = execute_rclone_transfer(
+            &rclone_exe,
+            &spec.envs,
+            &args,
+            &target.name,
+            &trigger,
+            mode_label,
+            false,
+            started,
+            id.clone(),
+            timestamp.clone(),
+            job_ctrl.clone(),
+            cancel_rx,
+            &on_progress,
+        )
+        .await;
+
+        total_transferred += rec.transferred_files;
+        total_archived += rec.deleted_or_archived;
+        total_checked += rec.checked_files;
+        total_bytes += rec.transferred_bytes;
+        if rec.status == "cancelled" {
+            return make_cancelled_record(
+                id,
+                timestamp,
+                &target.name,
+                &trigger,
+                mode_label,
+                started.elapsed().as_millis() as u64,
+            );
+        }
+        if rec.status != "success" {
+            errors.push(rec.summary);
+        }
+    }
+
+    if errors.is_empty() && target.history_enabled && total_archived > 0 {
+        let retention_days = target.clamped_retention_days();
+        let max_versions = target.clamped_max_versions();
+        if retention_days > 0 || max_versions > 0 {
+            let _ = prune_history_remote(
+                &rclone_exe,
+                &spec.envs,
+                &spec.history_storage_root,
+                retention_days,
+                max_versions,
+                Local::now().naive_local(),
+            )
+            .await;
+        }
+    }
+
+    let duration_ms = started.elapsed().as_millis() as u64;
+    if errors.is_empty() {
+        SyncRecord {
+            id,
+            timestamp,
+            target_name: target.name.clone(),
+            trigger,
+            mode: mode_label.to_string(),
+            status: "success".to_string(),
+            transferred_files: total_transferred,
+            deleted_or_archived: total_archived,
+            checked_files: total_checked,
+            transferred_bytes: total_bytes,
+            duration_ms,
+            summary: if total_transferred > 0 {
+                format!("已上传 {total_transferred} 个文件到独立仓库")
+            } else {
+                "云端仓库已存在相同文件，无需重复上传".to_string()
+            },
+            error_detail: None,
+        }
+    } else {
+        let joined = errors.join("；");
+        SyncRecord {
+            id,
+            timestamp,
+            target_name: target.name.clone(),
+            trigger,
+            mode: mode_label.to_string(),
+            status: if total_transferred > 0 {
+                "warning".to_string()
+            } else {
+                "error".to_string()
+            },
+            transferred_files: total_transferred,
+            deleted_or_archived: total_archived,
+            checked_files: total_checked,
+            transferred_bytes: total_bytes,
+            duration_ms,
+            summary: joined.clone(),
+            error_detail: Some(joined),
+        }
+    }
+}
+
 pub async fn restore_from_remote_with_progress<F>(
     cfg: &AppConfig,
     target: &CloudTarget,
@@ -1600,85 +4202,22 @@ pub async fn restore_from_remote_with_progress<F>(
 where
     F: Fn(SyncProgressEvent),
 {
-    let started = Instant::now();
-    let timestamp = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
-    let id = Local::now().format("%Y%m%d%H%M%S%3f").to_string();
-
-    if target_dir.trim().is_empty() {
-        return make_error_record(
-            id,
-            timestamp,
-            &target.name,
-            "云端解密还原",
-            "解密下载",
-            0,
-            "未选择还原目标目录".to_string(),
-            None,
-        );
-    }
-
-    let rclone_exe = match find_rclone_exe_with_override(&cfg.rclone_path) {
-        Ok(p) => p,
-        Err(e) => {
-            return make_error_record(
-                id,
-                timestamp,
-                &target.name,
-                "云端解密还原",
-                "解密下载",
-                0,
-                e,
-                None,
-            );
-        }
-    };
-
-    let spec = match build_target_envs(&rclone_exe, cfg, target, remote_subdir) {
-        Ok(s) => s,
-        Err(e) => {
-            return make_error_record(
-                id,
-                timestamp,
-                &target.name,
-                "云端解密还原",
-                "解密下载",
-                0,
-                e,
-                None,
-            );
-        }
-    };
-
-    let mut args = vec![
-        "--config".to_string(),
-        NULL_CONFIG.to_string(),
-        "copy".to_string(),
-        spec.live_remote,
-        target_dir.trim().to_string(),
-    ];
-    args.extend(common_transfer_flags());
-
-    let cancel_rx = job_ctrl.begin().await;
-
-    execute_rclone_transfer(
-        &rclone_exe,
-        &spec.envs,
-        &args,
-        &target.name,
-        "云端解密还原",
-        "解密下载",
-        true,
-        started,
-        id,
-        timestamp,
+    download_cloud_items_with_progress(
+        cfg,
+        target,
+        CloudArea::Sync,
+        remote_subdir,
+        &[],
+        target_dir,
         job_ctrl,
-        cancel_rx,
         on_progress,
     )
     .await
 }
 
-fn common_transfer_flags() -> Vec<String> {
+pub fn transfer_flags_for_target(target: &CloudTarget) -> Vec<String> {
+    let transfers = target.clamped_transfers().to_string();
+    let checkers = target.clamped_checkers().to_string();
     [
         "--create-empty-src-dirs",
         "--use-json-log",
@@ -1688,13 +4227,17 @@ fn common_transfer_flags() -> Vec<String> {
         "NOTICE",
         "-v",
         "--transfers",
-        "2",
+        &transfers,
         "--checkers",
-        "4",
+        &checkers,
+        // 保留 rclone 默认 10 次底层重试与 3 秒外层退避，让自带 pacer 在遇到 429/503 限流时
+        // 平稳跨过 1 秒以上服务端窗口，避免提前报错触发整目录盲目重传与连环撞墙。
         "--retries",
-        "3",
+        "2",
+        "--retries-sleep",
+        "3s",
         "--low-level-retries",
-        "5",
+        "10",
         "--contimeout",
         "15s",
         "--timeout",

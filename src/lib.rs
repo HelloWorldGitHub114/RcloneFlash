@@ -1,19 +1,28 @@
+pub mod backup;
 pub mod config;
 pub mod dpapi;
+pub mod rcd;
 pub mod rclone;
 pub mod single_instance;
 pub mod sync_engine;
 pub mod tray;
 pub mod watcher;
 
+use crate::backup::{
+    build_import_preview, export_config_to_file, generate_session_id,
+    generate_transfer_passphrase as gen_passphrase, probe_directory, read_and_open_backup_file,
+    ApplyImportRequest, BackupPayload, DirProbeResult, ExportRequest, ExportSummary,
+    ImportApplySummary, ImportPreview,
+};
 use crate::config::{
     build_recovery_guide_text, generate_random_secret, get_autostart_enabled, resolve_data_dir,
     set_autostart_enabled, AppConfig, CloudTarget, SyncRecord,
 };
 use crate::rclone::{
-    authorize_rclone_provider_with_path, import_rclone_conf_file_with_path, list_remote_files,
+    authorize_rclone_provider_with_path, browse_cloud_dir, import_rclone_conf_file_with_path,
     load_rclone_providers_with_path, probe_rclone_info, test_target_connection, ActiveJobControl,
-    RcloneBinaryInfo, RcloneProviderInfo, RemoteFileItem, SyncProgressEvent, TestConnectionResult,
+    CloudArea, CloudItemRef, RcloneBinaryInfo, RcloneProviderInfo, RemoteFileItem,
+    SyncProgressEvent, TestConnectionResult,
 };
 use crate::single_instance::{acquire_or_signal, AcquireResult};
 use crate::sync_engine::{EngineEvent, SyncCoordinator};
@@ -59,6 +68,23 @@ pub struct SyncFinishedPayload {
     pub last_sync_epoch_secs: u64,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct ApplyImportPayload {
+    pub config: AppConfig,
+    pub history: Vec<SyncRecord>,
+    pub is_ready: bool,
+    pub rclone_info: RcloneBinaryInfo,
+    pub summary: ImportApplySummary,
+}
+
+const IMPORT_SESSION_TTL_SECS: u64 = 900;
+
+struct ImportSession {
+    id: String,
+    created_at: std::time::Instant,
+    payload: BackupPayload,
+}
+
 struct AppState {
     coord: Arc<SyncCoordinator>,
     oauth_job_ctrl: Arc<ActiveJobControl>,
@@ -69,6 +95,7 @@ struct AppState {
     is_syncing: AtomicBool,
     last_watcher: AsyncMutex<WatcherStateEvent>,
     last_progress: AsyncMutex<Option<SyncProgressEvent>>,
+    import_session: AsyncMutex<Option<ImportSession>>,
 }
 
 pub fn build_webview_browser_args(low_memory: bool) -> String {
@@ -341,10 +368,11 @@ fn clear_sync_history(state: State<'_, AppState>) -> Result<Vec<SyncRecord>, Str
 }
 
 #[tauri::command]
-async fn list_cloud_files(
+async fn browse_cloud_files(
     state: State<'_, AppState>,
     target_id: String,
-    remote_subdir: Option<String>,
+    area: CloudArea,
+    rel_path: Option<String>,
 ) -> Result<Vec<RemoteFileItem>, String> {
     let cfg = state.coord.config.lock().await.clone();
     let target = cfg
@@ -353,12 +381,89 @@ async fn list_cloud_files(
         .find(|t| t.id == target_id)
         .cloned()
         .ok_or_else(|| "未找到指定的存储目标".to_string())?;
-    list_remote_files(&cfg, &target, remote_subdir.as_deref().unwrap_or_default()).await
+    browse_cloud_dir(&cfg, &target, area, rel_path.as_deref().unwrap_or_default()).await
 }
 
 #[tauri::command]
-fn restore_cloud_to_dir(state: State<'_, AppState>, target_id: String, remote_subdir: Option<String>, target_dir: String) {
-    state.coord.spawn_restore(target_id, remote_subdir.unwrap_or_default(), target_dir);
+fn download_cloud_files(
+    state: State<'_, AppState>,
+    target_id: String,
+    area: CloudArea,
+    base_rel_path: Option<String>,
+    selected_items: Vec<CloudItemRef>,
+    target_dir: String,
+) {
+    state.coord.spawn_cloud_download(
+        target_id,
+        area,
+        base_rel_path.unwrap_or_default(),
+        selected_items,
+        target_dir,
+    );
+}
+
+#[tauri::command]
+fn upload_storage_files(
+    state: State<'_, AppState>,
+    target_id: String,
+    dest_rel_path: Option<String>,
+    local_paths: Vec<String>,
+) {
+    state
+        .coord
+        .spawn_storage_upload(target_id, dest_rel_path.unwrap_or_default(), local_paths);
+}
+
+#[tauri::command]
+async fn create_storage_folder(
+    state: State<'_, AppState>,
+    target_id: String,
+    parent_rel_path: Option<String>,
+    folder_name: String,
+) -> Result<(), String> {
+    state
+        .coord
+        .create_storage_folder(&target_id, parent_rel_path.as_deref().unwrap_or_default(), &folder_name)
+        .await
+}
+
+#[tauri::command]
+async fn delete_storage_entries(
+    state: State<'_, AppState>,
+    target_id: String,
+    base_rel_path: Option<String>,
+    items: Vec<CloudItemRef>,
+) -> Result<usize, String> {
+    state
+        .coord
+        .delete_storage_entries(&target_id, base_rel_path.as_deref().unwrap_or_default(), &items)
+        .await
+}
+
+#[tauri::command]
+async fn restore_history_entries(
+    state: State<'_, AppState>,
+    target_id: String,
+    base_rel_path: Option<String>,
+    items: Vec<CloudItemRef>,
+) -> Result<usize, String> {
+    state
+        .coord
+        .restore_history_entries(&target_id, base_rel_path.as_deref().unwrap_or_default(), &items)
+        .await
+}
+
+#[tauri::command]
+async fn delete_history_entries(
+    state: State<'_, AppState>,
+    target_id: String,
+    base_rel_path: Option<String>,
+    items: Vec<CloudItemRef>,
+) -> Result<usize, String> {
+    state
+        .coord
+        .delete_history_entries(&target_id, base_rel_path.as_deref().unwrap_or_default(), &items)
+        .await
 }
 
 #[tauri::command]
@@ -370,6 +475,166 @@ fn generate_secret(len: usize) -> String {
 async fn get_recovery_guide(state: State<'_, AppState>) -> Result<String, String> {
     let cfg = state.coord.config.lock().await.clone();
     Ok(build_recovery_guide_text(&cfg))
+}
+
+#[tauri::command]
+fn generate_transfer_passphrase(len: usize) -> Result<String, String> {
+    gen_passphrase(len)
+}
+
+#[tauri::command]
+async fn export_config_package(
+    state: State<'_, AppState>,
+    req: ExportRequest,
+) -> Result<ExportSummary, String> {
+    // 仅短锁拷贝当前已保存配置，随后在锁外执行 KDF 加密和磁盘写入。
+    let cfg = state.coord.config.lock().await.clone();
+    tokio::task::spawn_blocking(move || export_config_to_file(&cfg, &req))
+        .await
+        .map_err(|e| format!("导出配置包任务异常: {e}"))?
+}
+
+#[tauri::command]
+async fn inspect_config_package(
+    state: State<'_, AppState>,
+    path: String,
+    passphrase: String,
+) -> Result<ImportPreview, String> {
+    let file_path = std::path::PathBuf::from(path.trim());
+    let payload = tokio::task::spawn_blocking(move || {
+        let mut pass = zeroize::Zeroizing::new(passphrase);
+        let res = read_and_open_backup_file(&file_path, pass.as_str());
+        pass.clear();
+        res
+    })
+    .await
+    .map_err(|e| format!("解密配置包任务异常: {e}"))??;
+
+    let session_id = generate_session_id()?;
+    let current = state.coord.config.lock().await.clone();
+    let preview = build_import_preview(session_id.clone(), &payload, &current);
+
+    *state.import_session.lock().await = Some(ImportSession {
+        id: session_id,
+        created_at: std::time::Instant::now(),
+        payload,
+    });
+
+    Ok(preview)
+}
+
+#[tauri::command]
+async fn cancel_import_session(
+    state: State<'_, AppState>,
+    session_id: Option<String>,
+) -> Result<(), String> {
+    let mut guard = state.import_session.lock().await;
+    if let Some(ref target_id) = session_id {
+        if guard.as_ref().is_some_and(|s| &s.id == target_id) {
+            *guard = None;
+        }
+    } else {
+        *guard = None;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn probe_local_dir(path: String) -> DirProbeResult {
+    probe_directory(&path, true)
+}
+
+/// 列出指定本地目录下的一级子文件夹名称，供「仅同步指定子目录」勾选界面使用。
+#[tauri::command]
+fn list_local_subdirs(path: String) -> Result<Vec<String>, String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let dir = std::path::Path::new(trimmed);
+    if !dir.is_absolute() {
+        return Err("请先填写本地文件夹的绝对路径".to_string());
+    }
+    if !dir.is_dir() {
+        return Err("当前本地目录不存在或无法访问".to_string());
+    }
+    let entries = std::fs::read_dir(dir).map_err(|e| format!("读取本地子目录失败: {e}"))?;
+    let mut names = Vec::new();
+    for entry in entries.flatten() {
+        let is_dir = entry
+            .file_type()
+            .map(|ft| ft.is_dir() || (ft.is_symlink() && entry.path().is_dir()))
+            .unwrap_or(false);
+        if !is_dir {
+            continue;
+        }
+        if let Some(name) = entry.file_name().to_str() {
+            if crate::config::SyncFolder::is_valid_include_subdir(name) {
+                names.push(name.to_string());
+            }
+        }
+    }
+    names.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)));
+    Ok(names)
+}
+
+#[tauri::command]
+async fn apply_config_import(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    req: ApplyImportRequest,
+) -> Result<ApplyImportPayload, String> {
+    let payload = {
+        let mut guard = state.import_session.lock().await;
+        let Some(session) = guard.as_ref() else {
+            return Err("导入会话已失效，请重新选择配置包并输入口令".to_string());
+        };
+        if session.id != req.session_id {
+            return Err("导入会话编号不匹配，请重新解析配置包".to_string());
+        }
+        if session.created_at.elapsed().as_secs() > IMPORT_SESSION_TTL_SECS {
+            *guard = None;
+            return Err("导入会话已超时，请重新输入口令解析配置包".to_string());
+        }
+        session.payload.clone()
+    };
+
+    let (saved_cfg, summary, history) = state.coord.apply_imported_config(&payload, &req).await?;
+
+    // 配置落盘成功后清理内存中的解密会话。
+    {
+        let mut guard = state.import_session.lock().await;
+        if guard.as_ref().is_some_and(|s| s.id == req.session_id) {
+            *guard = None;
+        }
+    }
+
+    state
+        .keep_in_tray
+        .store(saved_cfg.minimize_to_tray, Ordering::SeqCst);
+    state
+        .low_memory
+        .store(saved_cfg.webview_low_memory, Ordering::SeqCst);
+    set_tray_visible(&app, saved_cfg.minimize_to_tray);
+
+    let rp = saved_cfg.rclone_path.clone();
+    let rclone_info = tokio::task::spawn_blocking(move || probe_rclone_info(&rp))
+        .await
+        .unwrap_or(RcloneBinaryInfo {
+            found: false,
+            resolved_path: String::new(),
+            version: None,
+            meets_recommended: false,
+            warning: Some("配置已导入，但检测 rclone 失败，请稍后在设置页检查".to_string()),
+        });
+
+    Ok(ApplyImportPayload {
+        is_ready: saved_cfg.is_ready(),
+        config: saved_cfg,
+        history,
+        rclone_info,
+        summary,
+    })
 }
 
 pub fn run() {
@@ -409,6 +674,7 @@ pub fn run() {
             is_syncing: AtomicBool::new(false),
             last_watcher: AsyncMutex::new(WatcherStateEvent::default()),
             last_progress: AsyncMutex::new(None),
+            import_session: AsyncMutex::new(None),
         })
         .invoke_handler(tauri::generate_handler![
             get_initial_state,
@@ -429,10 +695,22 @@ pub fn run() {
             cancel_active_job,
             skip_debounce,
             clear_sync_history,
-            list_cloud_files,
-            restore_cloud_to_dir,
+            browse_cloud_files,
+            download_cloud_files,
+            upload_storage_files,
+            create_storage_folder,
+            delete_storage_entries,
+            restore_history_entries,
+            delete_history_entries,
             generate_secret,
             get_recovery_guide,
+            generate_transfer_passphrase,
+            export_config_package,
+            inspect_config_package,
+            cancel_import_session,
+            probe_local_dir,
+            list_local_subdirs,
+            apply_config_import,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -546,6 +824,9 @@ pub fn run() {
             ..
         } if label == MAIN_WINDOW_LABEL => {
             let state = app_handle.state::<AppState>();
+            if let Ok(mut guard) = state.import_session.try_lock() {
+                *guard = None;
+            }
             let keep_in_tray = state.keep_in_tray.load(Ordering::SeqCst);
             if keep_in_tray {
                 set_tray_visible(app_handle, true);

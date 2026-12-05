@@ -23,19 +23,18 @@
             <h1>RcloneFlash</h1>
             <span id="status-badge" class="badge badge-muted">加载中</span>
           </div>
-          <p id="brand-subtitle" class="subtitle">轻量级 Rclone 加密同步</p>
+          <p id="brand-subtitle" class="subtitle">轻量级 Rclone 加密同步与云盘</p>
         </div>
       </div>
 
       <div class="topbar-actions">
-        <button id="btn-theme" class="btn btn-ghost btn-sm" type="button" title="切换外观主题">主题：跟随系统</button>
+        <button id="btn-theme" class="btn btn-theme-icon" type="button" title="主题：跟随系统（点击切换）" aria-label="切换外观主题"></button>
         <div id="topbar-nav" class="nav-group" role="tablist" aria-label="页面导航">
-          <button id="btn-nav-dashboard" class="btn btn-nav btn-sm active" type="button">总览</button>
-          <button id="btn-open-restore" class="btn btn-nav btn-sm" type="button">云端还原</button>
+          <button id="btn-nav-dashboard" class="btn btn-nav btn-sm active" type="button">主页</button>
+          <button id="btn-open-files" class="btn btn-nav btn-sm" type="button">云盘</button>
           <button id="btn-open-settings" class="btn btn-nav btn-sm" type="button">设置</button>
           <button id="btn-open-guide" class="btn btn-nav btn-sm" type="button">指南</button>
         </div>
-        <button id="btn-sync-primary" class="btn btn-primary btn-sm" type="button">立即同步</button>
       </div>
     </header>
 
@@ -45,7 +44,7 @@
       <button id="btn-toast-close" class="btn-icon" type="button" aria-label="关闭提示">×</button>
     </div>
 
-    <!-- 总览 -->
+    <!-- 主页 -->
     <main id="view-dashboard" class="main-content">
       <!-- 同步状态和文件夹 -->
       <section class="card overview-card">
@@ -56,6 +55,7 @@
           </div>
           <div class="overview-btns">
             <button id="btn-dash-add-folder" class="btn btn-secondary btn-sm" type="button">+ 添加文件夹</button>
+            <button id="btn-sync-primary" class="btn btn-primary btn-sm" type="button">立即同步</button>
           </div>
         </div>
         <div id="folders-container" class="mini-list folder-list"></div>
@@ -138,7 +138,7 @@
     <section id="view-settings" class="page-panel card hidden" aria-label="应用设置">
       <div class="page-head">
         <div class="page-head-left">
-          <button id="btn-settings-back" class="btn btn-secondary btn-sm" type="button">← 返回总览</button>
+          <button id="btn-settings-back" class="btn btn-secondary btn-sm" type="button">← 返回主页</button>
           <div>
             <h3>设置</h3>
             <div class="page-sub-row">
@@ -152,13 +152,9 @@
       <div class="page-body">
         <div id="settings-error-box" class="alert alert-danger hidden"></div>
 
-        <!-- 同步目录与启动 -->
+        <!-- 启动与后台 -->
         <div class="setting-group">
-          <div class="folder-heading folder-settings-heading">
-            <div class="group-title">同步目录与启动</div>
-            <button id="btn-set-add-folder" class="btn btn-secondary btn-xs" type="button">+ 添加文件夹</button>
-          </div>
-          <div id="set-folders-list" class="mini-list folder-list"></div>
+          <div class="group-title">启动与后台</div>
 
           <label class="toggle-row">
             <div>
@@ -183,9 +179,9 @@
           </label>
         </div>
 
-        <!-- 监听、调度与历史保留 -->
+        <!-- 监听、调度与历史记录 -->
         <div class="setting-group">
-          <div class="group-title">监听、定时与归档</div>
+          <div class="group-title">监听、定时与日志</div>
 
           <label class="toggle-row">
             <div>
@@ -195,7 +191,7 @@
             <input id="set-watch-enabled" type="checkbox" />
           </label>
 
-          <div class="grid-2">
+          <div class="grid-3">
             <div class="field">
               <label for="set-debounce">编辑防抖等待（秒，3–600）</label>
               <input id="set-debounce" type="number" min="3" max="600" />
@@ -205,15 +201,11 @@
               <input id="set-interval" type="number" min="0" max="10080" />
             </div>
             <div class="field">
-              <label for="set-retention">云端历史归档保留（天，0=永久）</label>
-              <input id="set-retention" type="number" min="0" max="3650" />
-            </div>
-            <div class="field">
-              <label for="set-history-limit">本地历史记录保留（条）</label>
+              <label for="set-history-limit">本地同步日志保留（条）</label>
               <input id="set-history-limit" type="number" min="1" max="2000" />
             </div>
           </div>
-          <div class="muted text-xs">定时周期与监听相互独立：用于关闭监听时按时备份、双向主盘定期拉取远端改动，以及软件重启后自动补漏过期周期。</div>
+          <div class="muted text-xs">定时周期与监听相互独立：用于关闭监听时按时备份、双向主盘定期拉取远端改动，以及软件重启后自动补漏过期周期；云端回收站的保留规则可在每个存储目标内单独配置。</div>
         </div>
 
         <!-- 加密 -->
@@ -252,17 +244,19 @@
           </div>
         </div>
 
-        <!-- 目标管理 -->
+        <!-- 跨机迁移与加密配置包 -->
         <div class="setting-group">
           <div class="group-title-row">
-            <div class="group-title">存储目标管理</div>
+            <div class="group-title">配置迁移与加密备份</div>
             <div class="input-row">
-              <button id="btn-set-import" class="btn btn-secondary btn-xs" type="button">导入 rclone.conf</button>
-              <button id="btn-set-add-target" class="btn btn-primary btn-xs" type="button">+ 添加目标</button>
+              <button id="btn-open-export" class="btn btn-secondary btn-xs" type="button">导出配置包 (.rfcfg)</button>
+              <button id="btn-open-import" class="btn btn-primary btn-xs" type="button">导入配置包 (.rfcfg)</button>
             </div>
           </div>
-          <div id="set-import-msg" class="alert alert-info hidden"></div>
-          <div id="set-targets-list" class="mini-list"></div>
+          <div class="muted text-xs">
+            换电脑或重装系统时，可将加密密码、存储目标、同步文件夹和偏好打包为独立口令加密的 <code>.rfcfg</code> 文件，导出与导入均支持逐个勾选并按新电脑调整目录路径。
+          </div>
+          <div id="set-pkg-msg" class="alert alert-ok hidden"></div>
         </div>
 
         <!-- 性能与同步内核 -->
@@ -289,15 +283,6 @@
             </div>
             <div id="rclone-probe-status" class="probe-status muted text-xs"></div>
           </div>
-
-          <div class="field">
-            <label for="set-theme">外观主题</label>
-            <select id="set-theme">
-              <option value="system">跟随系统</option>
-              <option value="light">浅色模式</option>
-              <option value="dark">深色模式</option>
-            </select>
-          </div>
         </div>
       </div>
     </section>
@@ -305,7 +290,7 @@
     <section id="view-folder" class="page-panel card hidden" aria-label="同步文件夹配置">
       <div class="page-head">
         <div class="page-head-left">
-          <button id="btn-folder-back" class="btn btn-secondary btn-sm" type="button">← 返回总览</button>
+          <button id="btn-folder-back" class="btn btn-secondary btn-sm" type="button">← 返回主页</button>
           <h3 id="folder-editor-title">添加文件夹</h3>
         </div>
       </div>
@@ -328,6 +313,18 @@
           <div id="fld-remote-preview" class="muted text-xs"></div>
           <div class="muted text-xs">更换云端文件夹名后，原位置的已有备份不会自动移动。</div>
         </div>
+        <fieldset class="folder-target-scope">
+          <legend>同步内容范围</legend>
+          <label class="switch-inline"><input id="fld-scope-all" name="folder-scope" type="radio" /> 整个文件夹（默认）</label>
+          <label class="switch-inline"><input id="fld-scope-subdirs" name="folder-scope" type="radio" /> 仅同步指定子目录</label>
+          <div id="fld-subdir-box" class="folder-subdir-box hidden">
+            <div class="folder-subdir-bar">
+              <span id="fld-subdir-hint" class="muted text-xs">勾选要同步的一级子目录；未勾选的子目录和根目录散落文件将跳过</span>
+              <button id="btn-fld-subdir-refresh" class="btn btn-ghost btn-xs" type="button">刷新列表</button>
+            </div>
+            <div id="fld-subdir-list" class="folder-subdir-list"></div>
+          </div>
+        </fieldset>
         <fieldset class="folder-target-scope">
           <legend>同步目标范围</legend>
           <label class="switch-inline"><input id="fld-target-all" name="folder-target" type="radio" /> 同步到全部已启用目标（默认）</label>
@@ -413,9 +410,49 @@
           <div id="tgt-advanced-container" class="options-grid hidden"></div>
         </div>
 
-        <div class="field">
-          <label>同步策略</label>
-          <div id="tgt-mode-cards" class="mode-cards"></div>
+        <div class="setting-group">
+          <div class="group-title">同步与回收站设置（仅针对当前存储目标）</div>
+          <label class="toggle-row">
+            <div>
+              <div class="toggle-title">本地删除文件时，同步移除云端对应文件</div>
+              <div class="toggle-desc">开启：云端 sync/ 始终与本地保持一致；关闭：只上传新增和修改，本地删除文件后云端仍保留</div>
+            </div>
+            <input id="tgt-sync-deletions" type="checkbox" />
+          </label>
+
+          <label class="toggle-row">
+            <div>
+              <div class="toggle-title">启用回收站（history）</div>
+              <div class="toggle-desc">文件被覆盖或删除前，旧版自动移入云端 history/，可在「云盘 → 回收站」随时找回</div>
+            </div>
+            <input id="tgt-history-enabled" type="checkbox" />
+          </label>
+
+          <div id="tgt-history-limits" class="grid-2 hidden">
+            <div class="field">
+              <label for="tgt-history-max-versions">单文件最多保留版本数（0 = 无上限）</label>
+              <input id="tgt-history-max-versions" type="number" min="0" max="500" />
+            </div>
+            <div class="field">
+              <label for="tgt-history-retention-days">回收站保留天数（0 = 无上限）</label>
+              <input id="tgt-history-retention-days" type="number" min="0" max="3650" />
+            </div>
+          </div>
+        </div>
+
+        <div class="setting-group">
+          <div class="group-title">传输并发设置</div>
+          <div class="grid-2">
+            <div class="field">
+              <label for="tgt-transfers">同时传输文件数（--transfers，默认 2）</label>
+              <input id="tgt-transfers" type="number" min="1" max="32" />
+            </div>
+            <div class="field">
+              <label for="tgt-checkers">同时比对文件数（--checkers，默认 4）</label>
+              <input id="tgt-checkers" type="number" min="1" max="64" />
+            </div>
+          </div>
+          <div class="muted text-xs">单进程内部多线程并发，不额外增加 rclone 进程；如遇限流网盘频繁报 429/503 可调低至 1 / 2，本地硬盘或 S3 可按需调高。</div>
         </div>
 
         <div id="tgt-test-result" class="alert hidden"></div>
@@ -430,35 +467,100 @@
       </div>
     </section>
 
-    <!-- 云端还原 -->
-    <section id="view-restore" class="page-panel card hidden" aria-label="云端快照查看与还原">
+    <!-- 云盘管理 -->
+    <section id="view-files" class="page-panel card hidden" aria-label="云盘管理">
       <div class="page-head">
         <div class="page-head-left">
-          <button id="btn-restore-back" class="btn btn-secondary btn-sm" type="button">← 返回总览</button>
+          <button id="btn-files-back" class="btn btn-secondary btn-sm" type="button">← 返回主页</button>
           <div>
-            <h3>云端快照查看与还原</h3>
-            <p class="muted text-xs" style="margin: 2px 0 0">自动解密读取云端目录清单并下载到指定本地文件夹</p>
+            <h3>云盘管理</h3>
+            <p class="muted text-xs" style="margin: 2px 0 0">自动解密浏览当前网盘内容；各网盘的「独立仓库」相互独立，操作仅作用于当前选中的网盘</p>
           </div>
         </div>
+        <button id="btn-files-recycle-pill" class="recycle-pill" type="button" title="点击配置当前网盘的回收站开关"></button>
       </div>
 
       <div class="page-body">
-        <div class="restore-toolbar">
-          <select id="restore-target-select" aria-label="存储目标"></select>
-          <select id="restore-folder-select" aria-label="云端子目录"></select>
-          <input id="restore-search" type="text" placeholder="搜索文件名或路径..." />
-          <button id="btn-restore-refresh" class="btn btn-secondary btn-sm" type="button">刷新清单</button>
+        <div class="files-topbar">
+          <select id="files-target-select" aria-label="存储目标"></select>
+          <div id="files-area-tabs" class="nav-group files-area-tabs" role="tablist" aria-label="云端分区">
+            <button type="button" class="btn btn-nav btn-xs" data-area="storage">独立仓库</button>
+            <button type="button" class="btn btn-nav btn-xs active" data-area="sync">同步目录</button>
+            <button type="button" class="btn btn-nav btn-xs" data-area="history">回收站</button>
+          </div>
+          <input id="files-search" type="text" placeholder="筛选当前目录..." />
+          <button id="btn-files-refresh" class="btn btn-secondary btn-sm" type="button">刷新</button>
         </div>
-        <div id="restore-stats" class="muted text-xs"></div>
-        <div id="restore-error" class="alert alert-danger hidden"></div>
-        <div id="restore-list" class="restore-list"></div>
+
+        <div class="files-action-bar">
+          <div class="files-nav-left">
+            <button id="btn-files-up" class="btn btn-secondary btn-xs hidden" type="button">↑ 上一级</button>
+            <div id="files-breadcrumb" class="files-breadcrumb"></div>
+          </div>
+          <div id="files-storage-actions" class="files-storage-actions hidden">
+            <button id="btn-files-mkdir" class="btn btn-secondary btn-xs" type="button">+ 新建文件夹</button>
+            <button id="btn-files-upload-file" class="btn btn-primary btn-xs" type="button">上传文件</button>
+            <button id="btn-files-upload-dir" class="btn btn-secondary btn-xs" type="button">上传文件夹</button>
+            <button id="btn-files-delete" class="btn btn-danger-ghost btn-xs" type="button" disabled>删除已选</button>
+          </div>
+          <div id="files-history-actions" class="files-storage-actions hidden">
+            <button id="btn-files-restore" class="btn btn-primary btn-xs hidden" type="button" disabled>还原已选到网盘</button>
+            <button id="btn-files-history-delete" class="btn btn-danger-ghost btn-xs" type="button" disabled>彻底删除已选</button>
+          </div>
+        </div>
+
+        <!-- 行内新建文件夹条 -->
+        <div id="files-mkdir-bar" class="files-mkdir-bar hidden">
+          <input id="files-mkdir-input" type="text" placeholder="输入新文件夹名称（单层目录名）" />
+          <button id="btn-files-mkdir-confirm" class="btn btn-primary btn-xs" type="button">创建</button>
+          <button id="btn-files-mkdir-cancel" class="btn btn-ghost btn-xs" type="button">取消</button>
+        </div>
+
+        <!-- 传输进度条（与主页实时联动） -->
+        <div id="files-progress-box" class="progress-box hidden" style="margin-top:0">
+          <div class="progress-head">
+            <span id="files-prog-title" class="prog-title">正在传输...</span>
+            <div class="input-row">
+              <span id="files-prog-pct" class="prog-pct">0%</span>
+              <button id="btn-files-cancel-job" class="btn btn-ghost btn-xs" type="button">取消</button>
+            </div>
+          </div>
+          <div class="progress-track"><div id="files-prog-fill" class="progress-fill" style="width:0%"></div></div>
+          <div class="progress-foot">
+            <span id="files-prog-file" class="prog-file"></span>
+            <span id="files-prog-stats" class="prog-stats"></span>
+          </div>
+        </div>
+
+        <div id="files-error" class="alert alert-danger hidden"></div>
+        <div id="files-notice" class="alert alert-ok hidden"></div>
+
+        <div id="files-list-shell" class="files-list-shell">
+          <div id="files-drop-overlay" class="files-drop-overlay hidden">
+            <span>松手即加密上传到当前目录</span>
+          </div>
+          <div class="files-list-head">
+            <label class="switch-inline text-xs">
+              <input id="files-select-all" type="checkbox" />
+              <span>全选当前层</span>
+            </label>
+            <span id="files-stats" class="muted text-xs"></span>
+          </div>
+          <div id="files-list" class="files-list"></div>
+        </div>
       </div>
 
-      <div class="page-footer">
-        <span class="muted text-xs">建议还原到一个空目录以防覆盖当前正在编辑的文件</span>
+      <div class="page-footer files-footer">
+        <div class="files-dl-dest">
+          <span class="muted text-xs">下载到：</span>
+          <span id="files-dl-dir-text" class="files-dl-dir-text text-xs">每次下载时选择</span>
+          <button id="btn-files-set-dl-dir" class="btn btn-secondary btn-xs" type="button">设默认目录</button>
+          <button id="btn-files-clear-dl-dir" class="btn btn-ghost btn-xs hidden" type="button">清除</button>
+          <button id="btn-files-open-dl-dir" class="btn btn-ghost btn-xs hidden" type="button">打开</button>
+        </div>
         <div class="footer-right">
-          <button id="btn-restore-cancel" class="btn btn-ghost btn-sm" type="button">返回</button>
-          <button id="btn-restore-start" class="btn btn-primary btn-sm" type="button">选择目录并下载还原</button>
+          <button id="btn-files-download-as" class="btn btn-secondary btn-sm hidden" type="button">另存为...</button>
+          <button id="btn-files-download" class="btn btn-primary btn-sm" type="button">下载当前目录全部</button>
         </div>
       </div>
     </section>
@@ -467,7 +569,7 @@
     <section id="view-guide" class="page-panel card hidden" aria-label="使用指南">
       <div class="page-head">
         <div class="page-head-left">
-          <button id="btn-guide-back" class="btn btn-secondary btn-sm" type="button">← 返回总览</button>
+          <button id="btn-guide-back" class="btn btn-secondary btn-sm" type="button">← 返回主页</button>
           <div>
             <h3>使用指南（大白话手把手教程）</h3>
             <div class="muted text-xs">无需提前了解 rclone 命令行，按下面步骤就能看懂所有同步规则</div>
@@ -482,8 +584,8 @@
           <div class="guide-steps">
             <div class="guide-step-card">
               <span class="guide-step-badge">第 1 步</span>
-              <div class="guide-item-title">添加要备份的本地文件夹</div>
-              <div class="guide-item-desc">在「总览」或「设置」点击「添加文件夹」，可分别添加笔记、应用数据等分散的目录。每个文件夹会备份到云端独立的 <code>files/子目录</code>，共用网盘账号与加密密码；也可以为每个文件夹单独指定目标。本地文件仍可照常打开。</div>
+              <div class="guide-item-title">添加要备份的本地文件夹（可选）</div>
+              <div class="guide-item-desc">需要自动同步时，在「主页」点击「添加文件夹」，每个文件夹会同步到云端独立的 <code>sync/子目录</code>（也可按需只勾选指定子目录）；如果只想手动存取加密文件当网盘用，可跳过此步，配好密码与目标后直接进顶栏「云盘 → 独立仓库」拖拽或选择上传。</div>
             </div>
             <div class="guide-step-card">
               <span class="guide-step-badge">第 2 步</span>
@@ -497,7 +599,7 @@
             </div>
           </div>
           <div class="guide-actions-bar">
-            <button id="btn-guide-go-settings" class="btn btn-secondary btn-sm" type="button">打开设置配置目录与加密</button>
+            <button id="btn-guide-go-settings" class="btn btn-secondary btn-sm" type="button">打开设置配置加密密码</button>
             <button id="btn-guide-go-target" class="btn btn-primary btn-sm" type="button">+ 去添加存储目标</button>
           </div>
         </div>
@@ -526,11 +628,11 @@
           <div class="group-title">三、单向备份与「主盘双向同步」分别怎么工作？</div>
           <div class="guide-qa-list">
             <div class="guide-qa-item">
-              <div class="guide-item-title">单目标的三种单向策略（本地 → 云端/移动盘）</div>
+              <div class="guide-item-title">单目标的两个独立开关（本地 → 云端/移动盘）</div>
               <div class="guide-item-desc">
-                <strong>镜像同步（省空间）：</strong>保持云端与本地完全一致；本地删掉或改掉的文件，云端也会跟着删掉或覆盖。<br />
-                <strong>仅增改不删：</strong>只把本地新增和修改过的文件传到云端，本地删除的文件云端会继续留着。<br />
-                <strong>镜像 + 历史归档：</strong>被覆盖或删除的旧文件会移进各自的 <code>history/子目录/日期时间/</code>。按设定天数清理，填 0 永久保存。
+                <strong>本地删除时同步移除云端：</strong>开启后云端 <code>sync/</code> 始终与本地保持一致；关闭则只上传新增与修改，本地删除文件后云端仍保留。<br />
+                <strong>启用回收站（<code>history/</code>）：</strong>文件被覆盖或删除前，旧版会自动移入云端 <code>history/</code>，支持为每个存储目标单独设置单文件保留版本数上限与保留天数上限（填 0 表示无上限），可在「云盘 → 回收站」随时找回。<br />
+                <strong>独立仓库（<code>storage/</code>）：</strong>不绑定本地目录，可在顶栏「云盘 → 独立仓库」直接拖拽或选择上传、新建文件夹、勾选下载与删除；各网盘仓库相互独立，互不同步。
               </div>
             </div>
             <div class="guide-qa-item">
@@ -556,8 +658,8 @@
               <div class="guide-item-desc">加密模式下，为了防止内容被猜测，每个文件加密后都会混入随机盐（密文校验值与本地明文不同）。正常使用中，只要密码与盐值不变，软件能直接解密识别云端所有旧文件并跳过未改动文件；但在本地重命名文件时，由于密文内容哈希无法直接与旧文件名匹配，新版名称会重新加密上传一次，旧名称则按目标策略删除、保留或归档进 <code>history</code>。</div>
             </div>
             <div class="guide-qa-item">
-              <div class="guide-item-title">换新电脑或重装系统后怎么恢复云端加密文件？</div>
-              <div class="guide-item-desc">在「设置」填回原加密主密码和盐值，添加原网盘目标，然后打开「云端还原」。选「全部目录」可下载云端 <code>files</code> 中的全部文件，也可选一个子目录单独解密下载。建议恢复到空文件夹；旧版本可按恢复指南从 <code>history</code> 下载。</div>
+              <div class="guide-item-title">换新电脑或重装系统后怎么迁移配置与下载文件？</div>
+              <div class="guide-item-desc">推荐在旧电脑「设置 → 配置迁移与加密备份」中导出独立口令加密的 <code>.rfcfg</code> 配置包，到新电脑导入并逐个勾选要迁移的目标和文件夹、就地重选本机路径（空目录默认先暂停，防止镜像同步误清空云端）。然后打开顶栏「云盘」，在「同步目录」或「独立仓库」中勾选文件或下载整目录到本地，核对无误后再启用同步。也可以按恢复指南使用原版 rclone 手动恢复。</div>
             </div>
             <div class="guide-qa-item">
               <div class="guide-item-title">怎么把后台挂机内存压到最低、不写 C 盘？</div>
@@ -567,6 +669,242 @@
         </div>
       </div>
     </section>
+
+    <!-- 导出加密配置包 -->
+    <section id="view-export" class="page-panel card hidden" aria-label="导出加密配置包">
+      <div class="page-head">
+        <div class="page-head-left">
+          <button id="btn-export-back" class="btn btn-secondary btn-sm" type="button">← 返回设置</button>
+          <div>
+            <h3>导出加密配置包 (.rfcfg)</h3>
+            <div class="muted text-xs">使用 Argon2id + ChaCha20-Poly1305 独立口令加密，跨平台通用；自动排除本机 rclone 路径与运行记录</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="page-body">
+        <div id="export-error" class="alert alert-danger hidden" role="alert"></div>
+
+        <div class="setting-group">
+          <div class="group-title">一、选择要导出的配置项</div>
+
+          <label class="toggle-row">
+            <div>
+              <div class="toggle-title">端到端加密配置（主密码与盐值）</div>
+              <div id="exp-crypt-desc" class="toggle-desc">包含当前加密开关、主密码与盐值</div>
+            </div>
+            <input id="exp-inc-crypt" type="checkbox" checked />
+          </label>
+
+          <div class="pkg-subblock">
+            <div class="group-title-row">
+              <div class="pkg-subtitle">存储目标 <span id="exp-tgt-count" class="count-chip">0</span></div>
+              <button id="btn-exp-tgt-toggle" class="btn btn-ghost btn-xs" type="button">全不选</button>
+            </div>
+            <div id="exp-targets-list" class="mini-list"></div>
+          </div>
+
+          <div class="pkg-subblock">
+            <div class="group-title-row">
+              <div class="pkg-subtitle">同步文件夹 <span id="exp-fld-count" class="count-chip">0</span></div>
+              <button id="btn-exp-fld-toggle" class="btn btn-ghost btn-xs" type="button">全不选</button>
+            </div>
+            <label class="switch-inline pkg-inline-opt">
+              <input id="exp-inc-local-paths" type="checkbox" checked />
+              <span>同时记录当前本地路径作为参考（含本地盘目标；取消勾选则导出为不含旧路径的映射模板）</span>
+            </label>
+            <div id="exp-folders-list" class="mini-list"></div>
+          </div>
+
+          <label class="toggle-row">
+            <div>
+              <div class="toggle-title">通用偏好设置</div>
+              <div class="toggle-desc">包含监听开关、防抖等待、定时周期、本地日志条数、外观主题、托盘与低内存选项</div>
+            </div>
+            <input id="exp-inc-prefs" type="checkbox" checked />
+          </label>
+
+          <label id="exp-bisync-row" class="toggle-row hidden">
+            <div>
+              <div class="toggle-title">双向主盘关联</div>
+              <div id="exp-bisync-desc" class="toggle-desc">记录当前主盘选择（覆盖导入新机时默认关闭开关，核对后再手动开启）</div>
+            </div>
+            <input id="exp-inc-bisync" type="checkbox" checked />
+          </label>
+        </div>
+
+        <div class="setting-group">
+          <div class="group-title">二、设置独立传输口令</div>
+          <div class="muted text-xs">此口令仅用于加解密该 <code>.rfcfg</code> 文件，与云端加密主密码相互独立。至少 6 位字符（建议 12 位以上或点击「生成」），请务必牢记。</div>
+          <div class="grid-2">
+            <div class="field">
+              <label for="exp-pass">传输口令</label>
+              <div class="input-row">
+                <input id="exp-pass" type="password" autocomplete="new-password" placeholder="至少 6 位字符，支持粘贴" />
+                <button id="btn-exp-toggle-pass" class="btn btn-ghost btn-xs" type="button">显隐</button>
+                <button id="btn-exp-gen-pass" class="btn btn-secondary btn-xs" type="button">生成</button>
+              </div>
+            </div>
+            <div class="field">
+              <label for="exp-pass-confirm">确认传输口令</label>
+              <div class="input-row">
+                <input id="exp-pass-confirm" type="password" autocomplete="new-password" placeholder="再次输入同一口令" />
+                <button id="btn-exp-toggle-confirm" class="btn btn-ghost btn-xs" type="button">显隐</button>
+              </div>
+            </div>
+          </div>
+          <div id="exp-pass-hint" class="muted text-xs"></div>
+        </div>
+      </div>
+
+      <div class="page-footer">
+        <span id="exp-summary-text" class="muted text-xs"></span>
+        <div class="footer-right">
+          <button id="btn-export-cancel" class="btn btn-ghost btn-sm" type="button">取消</button>
+          <button id="btn-exp-submit" class="btn btn-primary btn-sm" type="button">选择保存位置并导出</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 导入加密配置包 -->
+    <section id="view-import" class="page-panel card hidden" aria-label="导入加密配置包">
+      <div class="page-head">
+        <div class="page-head-left">
+          <button id="btn-import-back" class="btn btn-secondary btn-sm" type="button">← 返回设置</button>
+          <div>
+            <h3>导入加密配置包 (.rfcfg)</h3>
+            <div class="muted text-xs">先解密预览并逐项确认要导入的目标、文件夹和本机路径，确认后才写入配置</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="page-body">
+        <div id="import-error" class="alert alert-danger hidden" role="alert"></div>
+
+        <!-- 第 1 步：选择配置包并输入口令 -->
+        <div id="imp-step-unlock" class="setting-group">
+          <div class="group-title">一、选择配置包并解密预览</div>
+          <div class="field">
+            <label for="imp-file-path">加密配置包文件 (.rfcfg)</label>
+            <div class="input-row">
+              <input id="imp-file-path" type="text" readonly placeholder="请选择要导入的 .rfcfg 文件" />
+              <button id="btn-imp-pick-file" class="btn btn-secondary btn-sm" type="button">选择文件</button>
+            </div>
+          </div>
+          <div class="field">
+            <label for="imp-pass">传输口令</label>
+            <div class="input-row">
+              <input id="imp-pass" type="password" autocomplete="off" placeholder="输入导出时设置的传输口令" />
+              <button id="btn-imp-toggle-pass" class="btn btn-ghost btn-xs" type="button">显隐</button>
+              <button id="btn-imp-inspect" class="btn btn-primary btn-sm" type="button">解密并预览</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 已解密信息条 -->
+        <div id="imp-unlocked-bar" class="pkg-unlocked-bar hidden">
+          <div id="imp-unlocked-meta" class="text-xs"></div>
+          <button id="btn-imp-rechoose" class="btn btn-secondary btn-xs" type="button">更换文件</button>
+        </div>
+
+        <!-- 第 2 步：预览与逐项勾选 -->
+        <div id="imp-step-preview" class="pkg-preview-wrap hidden">
+          <div class="setting-group">
+            <div class="group-title">二、选择导入方式</div>
+            <div class="mode-cards mode-cards-2">
+              <button type="button" class="mode-card active" id="btn-imp-mode-merge" data-imp-mode="merge">
+                <div class="mode-card-title">合并到现有配置（推荐）</div>
+                <div class="mode-card-desc">保留本机已有存储目标与文件夹，仅追加下方勾选的新项，不改动本机双向主盘</div>
+              </button>
+              <button type="button" class="mode-card" id="btn-imp-mode-overwrite" data-imp-mode="overwrite">
+                <div class="mode-card-title">完整覆盖当前配置</div>
+                <div class="mode-card-desc">用下方勾选项替换本机现有目标与文件夹（保留本机自定义 rclone 路径）</div>
+              </button>
+            </div>
+            <div id="imp-mode-warn" class="alert alert-warn hidden"></div>
+          </div>
+
+          <!-- 加密配置 -->
+          <div id="imp-crypt-section" class="setting-group">
+            <div class="group-title">端到端加密配置</div>
+            <label id="imp-crypt-toggle-row" class="toggle-row hidden">
+              <div>
+                <div id="imp-crypt-title" class="toggle-title"></div>
+                <div id="imp-crypt-desc" class="toggle-desc"></div>
+              </div>
+              <input id="imp-inc-crypt" type="checkbox" />
+            </label>
+            <div id="imp-crypt-alert" class="alert alert-warn hidden"></div>
+          </div>
+
+          <!-- 存储目标 -->
+          <div id="imp-targets-section" class="setting-group hidden">
+            <div class="group-title-row">
+              <div class="group-title">存储目标 <span id="imp-tgt-count" class="count-chip">0</span></div>
+              <button id="btn-imp-tgt-toggle" class="btn btn-ghost btn-xs" type="button">全不选</button>
+            </div>
+            <div id="imp-targets-list" class="mini-list"></div>
+          </div>
+
+          <!-- 同步文件夹 -->
+          <div id="imp-folders-section" class="setting-group hidden">
+            <div class="group-title-row">
+              <div class="group-title">同步文件夹 <span id="imp-fld-count" class="count-chip">0</span></div>
+              <button id="btn-imp-fld-toggle" class="btn btn-ghost btn-xs" type="button">全不选</button>
+            </div>
+            <div class="muted text-xs">可逐个勾选要迁移的文件夹，并直接点击「选择目录」指定当前电脑上的本地路径；未选有效路径的勾选行无法导入。</div>
+            <div id="imp-folders-list" class="mini-list"></div>
+          </div>
+
+          <!-- 偏好与防误删保护 -->
+          <div class="setting-group">
+            <div class="group-title">通用偏好与安全保护</div>
+            <label id="imp-prefs-row" class="toggle-row hidden">
+              <div>
+                <div class="toggle-title">导入通用偏好设置</div>
+                <div id="imp-prefs-desc" class="toggle-desc"></div>
+              </div>
+              <input id="imp-inc-prefs" type="checkbox" />
+            </label>
+            <label id="imp-bisync-row" class="toggle-row hidden">
+              <div>
+                <div id="imp-bisync-title" class="toggle-title">预选双向主盘</div>
+                <div class="toggle-desc">为防换机误覆盖，导入后双向同步开关保持关闭，请在核对文件后再手动开启</div>
+              </div>
+              <input id="imp-inc-bisync" type="checkbox" />
+            </label>
+            <label id="imp-pause-empty-row" class="toggle-row hidden">
+              <div>
+                <div class="toggle-title">新导入的空目录文件夹先设为暂停（推荐）</div>
+                <div class="toggle-desc">防止镜像同步把新电脑的空文件夹同步到云端误删备份；请先在顶栏「云盘 → 同步目录」下载文件后再开启同步</div>
+              </div>
+              <input id="imp-pause-empty" type="checkbox" checked />
+            </label>
+            <div class="muted text-xs">导入完成后不会自动触发立即同步，已有定时周期也将从导入完成时刻重新计时。</div>
+          </div>
+        </div>
+      </div>
+
+      <div id="imp-footer" class="page-footer hidden">
+        <span id="imp-footer-status" class="text-xs"></span>
+        <div class="footer-right">
+          <button id="btn-import-cancel" class="btn btn-ghost btn-sm" type="button">取消</button>
+          <button id="btn-imp-apply" class="btn btn-primary btn-sm" type="button">确认导入配置</button>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- 应用内主题自适应确认弹窗 -->
+  <div id="confirm-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="confirm-modal-title">
+    <div class="modal-card">
+      <div id="confirm-modal-title" class="modal-title">确认操作</div>
+      <div id="confirm-modal-msg" class="modal-msg"></div>
+      <div class="modal-actions">
+        <button id="btn-confirm-cancel" class="btn btn-ghost btn-sm" type="button">取消</button>
+        <button id="btn-confirm-ok" class="btn btn-primary btn-sm" type="button">确定</button>
+      </div>
+    </div>
   </div>
 
   <script src="app.js"></script>

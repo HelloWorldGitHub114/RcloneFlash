@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>RcloneFlash — 轻量高效的 Rclone 多盘同步、备份与加密工具</title>
-  <meta name="description" content="约 4 MB 静态单文件 Windows 同步与备份客户端：支持多文件夹防抖监听、1 双向主盘 + N 副本盘、70+ 协议直连、rclone crypt 端到端加密与关窗销毁界面进程。" />
+  <title>RcloneFlash — 轻量高效的 Rclone 多盘同步、备份与加密云盘</title>
+  <meta name="description" content="约 4.6 MB 静态单文件 Windows 同步与加密云盘客户端：支持多文件夹与子目录白名单同步、独立加密仓库与回收站原位还原、.rfcfg 跨机加密迁移、按需 rcd 长连接加速与关窗销毁界面进程。" />
   <link rel="icon" type="image/png" href="./assets/icon.png" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
@@ -20,7 +20,7 @@
       <a class="brand" href="#top">
         <img class="brand-icon" src="./assets/icon.png" alt="RcloneFlash" width="28" height="28" />
         <span class="brand-name">RcloneFlash</span>
-        <span id="nav-version" class="ver-chip">v2.2.0</span>
+        <span id="nav-version" class="ver-chip">v2.3.0</span>
       </a>
 
       <div class="nav-links">
@@ -70,7 +70,7 @@
         </h1>
 
         <p class="hero-sub reveal delay-2">
-          约 <strong>4.04 MB</strong> 的静态单文件桌面同步工具，直连 Rclone 70+ 网盘与移动硬盘——支持多文件夹防抖监听、1 双向主盘 + N 副本盘自动备份，本地明文编辑、云端自动加密。
+          约 <strong>4.61 MB</strong> 的静态单文件桌面同步与加密云盘工具，直连 Rclone 70+ 网盘与移动硬盘——支持多文件夹与子目录白名单同步、独立加密仓库与回收站原位还原、1 双向主盘 + N 副本盘自动备份，本地明文编辑、云端全程加密。
         </p>
 
         <!-- 实时同步与加密互动预览台 -->
@@ -124,7 +124,7 @@
 
         <!-- 流光边框下载区 -->
         <div id="download" class="cta-row reveal delay-3">
-          <a id="dl-portable" class="btn-shimmer" href="https://github.com/HelloWorldGitHub114/RcloneFlash/releases/download/v2.2.0/RcloneFlash-v2.2.0-win64-portable.zip">
+          <a id="dl-portable" class="btn-shimmer" href="https://github.com/HelloWorldGitHub114/RcloneFlash/releases/download/v2.3.0/RcloneFlash-v2.3.0-win64-portable.zip">
             <span class="btn-shimmer-inner">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
@@ -132,20 +132,20 @@
                 <line x1="12" y1="15" x2="12" y2="3"></line>
               </svg>
               <span>下载便携完整版</span>
-              <span id="dl-portable-meta" class="cta-badge">含 rclone · 29.9 MB</span>
+              <span id="dl-portable-meta" class="cta-badge">含 rclone · 30.2 MB</span>
             </span>
           </a>
 
-          <a id="dl-pure" class="btn-glass" href="https://github.com/HelloWorldGitHub114/RcloneFlash/releases/download/v2.2.0/RcloneFlash-v2.2.0-win64-pure.zip">
+          <a id="dl-pure" class="btn-glass" href="https://github.com/HelloWorldGitHub114/RcloneFlash/releases/download/v2.3.0/RcloneFlash-v2.3.0-win64-pure.zip">
             <span>纯净单文件版</span>
-            <span id="dl-pure-meta" class="cta-badge muted">仅主程序 · 1.7 MB</span>
+            <span id="dl-pure-meta" class="cta-badge muted">仅主程序 · 2.0 MB</span>
           </a>
         </div>
 
         <div class="hero-footnote reveal delay-3">
           <span>Windows x86_64 静态链接（零 DLL / VC++ 依赖）</span>
           <span class="sep">/</span>
-          <a id="release-link" href="https://github.com/HelloWorldGitHub114/RcloneFlash/releases/tag/v2.2.0" target="_blank" rel="noopener noreferrer">Release 与 SHA-256</a>
+          <a id="release-link" href="https://github.com/HelloWorldGitHub114/RcloneFlash/releases/tag/v2.3.0" target="_blank" rel="noopener noreferrer">Release 与 SHA-256</a>
           <span class="sep">/</span>
           <a href="#build">Linux 源码编译</a>
         </div>
@@ -157,12 +157,12 @@
             <div class="stage-topbar">
               <div class="stage-brand">
                 <img src="./assets/icon.png" alt="" width="16" height="16" />
-                <span>RcloneFlash v2.2.0</span>
+                <span>RcloneFlash v2.3.0</span>
                 <span class="stage-pill">实机高清界面</span>
               </div>
               <div class="stage-controls">
-                <span class="stage-stat">4.04 MB 单文件</span>
-                <span class="stage-stat">零黑边整页切换</span>
+                <span class="stage-stat">4.61 MB 单文件</span>
+                <span class="stage-stat">主页 / 云盘 / 设置 / 指南</span>
                 <div class="seg-switch" role="tablist" aria-label="切换预览界面主题">
                   <button id="preview-btn-dark" class="seg-btn active" type="button" role="tab" aria-selected="true">暗夜</button>
                   <button id="preview-btn-light" class="seg-btn" type="button" role="tab" aria-selected="false">昼白</button>
@@ -190,9 +190,9 @@
           <!-- 7列宽卡：多文件夹贝塞尔流光路由 -->
           <article class="bento-card span-7 spotlight-card reveal">
             <div class="bento-top">
-              <span class="bento-tag">原生多文件夹 × 目标路由</span>
-              <h3>分散的笔记与应用数据，各自独立映射互不打架</h3>
-              <p>每个文件夹设置独立单层「云端文件夹名映射」，并可单独指定同步目标；实时监听精准识别变动目录，绝不无脑全量重扫。</p>
+              <span class="bento-tag">原生多文件夹 × 子目录白名单</span>
+              <h3>分散的笔记与应用数据，可整目录同步也可只勾指定子目录</h3>
+              <p>每个文件夹独立映射至云端 <code>sync/目录名</code>，支持直接勾选要同步的一级子目录（目录级剪枝跳过日志/缓存），并可单独指定同步目标。</p>
             </div>
 
             <div class="route-viz" id="route-viz">
@@ -219,11 +219,11 @@
               <div class="route-col">
                 <div class="route-target">
                   <div class="rt-head"><strong>WebDAV 主盘</strong><span class="rt-badge bi">双向</span></div>
-                  <span class="mono" id="rt-dav-path">files/Obsidian/ · files/AppData/</span>
+                  <span class="mono" id="rt-dav-path">sync/Obsidian/ · sync/AppData/</span>
                 </div>
                 <div class="route-target">
                   <div class="rt-head"><strong>Cloudflare R2</strong><span class="rt-badge">副本</span></div>
-                  <span class="mono" id="rt-s3-path">files/Obsidian/</span>
+                  <span class="mono" id="rt-s3-path">sync/Obsidian/</span>
                 </div>
               </div>
             </div>
@@ -232,9 +232,9 @@
           <!-- 5列卡：实时防抖倒计时体验 -->
           <article class="bento-card span-5 spotlight-card reveal">
             <div class="bento-top">
-              <span class="bento-tag">防抖监听 × 定时补漏</span>
-              <h3>连续保存不刷接口，随时可跳过等待</h3>
-              <p>改完文件自动开启防抖倒计时，合并连续写入；定时周期与监听独立，关机错过下次启动自动补漏。</p>
+              <span class="bento-tag">精准增量 × 按需 rcd 加速</span>
+              <h3>单文件改动直传，云盘操作复用长连接秒响应</h3>
+              <p>防抖合并连续写入后仅精准上传改动文件；云盘浏览、移动、还原按需唤醒 <code>rclone rcd</code> 长连接，空闲 2 分钟自动释放零常驻占用。</p>
             </div>
 
             <div class="debounce-widget">
@@ -271,10 +271,10 @@
                 <button class="cap-node active" type="button" data-cap="vault"><code>rcloneflash-data/config.vault</code><span>DPAPI 密文</span></button>
                 <button class="cap-node" type="button" data-cap="bisync"><code>rcloneflash-data/bisync/</code><span>双向账本</span></button>
                 <button class="cap-node" type="button" data-cap="webview"><code>rcloneflash-data/webview2/</code><span>界面缓存隔离</span></button>
-                <button class="cap-node" type="button" data-cap="cloud"><code>云端 files/ &amp; history/</code><span>现役/归档分家</span></button>
+                <button class="cap-node" type="button" data-cap="cloud"><code>云端 sync/ · storage/ · history/</code><span>三区物理隔离</span></button>
               </div>
               <div class="cap-explain" id="cap-explain">
-                配置与密钥经当前 Windows 账户 DPAPI 加密，本机任意换盘符挪动目录照常读取，但别人拷去其他电脑无法解密；换新电脑时凭设置页「复制恢复指南」重建配置并一键还原云端数据。
+                配置与密钥经当前 Windows 账户 DPAPI 加密，本机任意换盘符挪动目录照常读取，但别人拷去其他电脑无法解密；换新电脑可在设置页导出独立口令加密的 .rfcfg 配置包跨机迁移。
               </div>
             </div>
           </article>
@@ -289,9 +289,9 @@
 
             <div class="mode-sim">
               <div class="mode-pills" role="tablist">
-                <button class="mode-pill active" type="button" data-mode="archive">镜像 + 历史归档</button>
+                <button class="mode-pill active" type="button" data-mode="archive">同步 + 回收站</button>
                 <button class="mode-pill" type="button" data-mode="mirror">镜像同步</button>
-                <button class="mode-pill" type="button" data-mode="copy">仅增改不删</button>
+                <button class="mode-pill" type="button" data-mode="copy">仅上传不删</button>
                 <button class="mode-pill" type="button" data-mode="bisync">主盘双向同步</button>
               </div>
 
@@ -304,22 +304,22 @@
                 </div>
                 <div class="mode-mid-arrow" id="mode-arrow">→</div>
                 <div class="mode-col">
-                  <div class="mc-title">云端 files/ 结果</div>
+                  <div class="mc-title">云端 sync/ 结果</div>
                   <div id="mode-files-out" class="mode-out">
                     <div class="file-chip add">+ 新增方案.md</div>
                     <div class="file-chip mod">✓ 更新为最新版数据.xlsx</div>
-                    <div class="file-chip gone">− 从现役区移出草稿.txt</div>
+                    <div class="file-chip gone">− 从同步区移出草稿.txt</div>
                   </div>
                 </div>
                 <div class="mode-col">
-                  <div class="mc-title">云端 history/ 归档</div>
+                  <div class="mc-title">云端 history/ 回收站</div>
                   <div id="mode-hist-out" class="mode-out">
                     <div class="file-chip hist">↳ 保留旧版数据.xlsx</div>
                     <div class="file-chip hist">↳ 保留已删草稿.txt</div>
                   </div>
                 </div>
               </div>
-              <div class="mode-note" id="mode-note">既保持现役目录清爽，又留好按天自动清理的旧版本后悔药（填 0 永久保留）。</div>
+              <div class="mode-note" id="mode-note">既保持同步目录清爽，又能为每个存储目标单独设置单文件保留版本数与保留天数上限；在「云盘 → 回收站」支持一键原位还原到网盘或手动彻底删除。</div>
             </div>
           </article>
         </div>
@@ -470,9 +470,9 @@
         <!-- 3 项可验证的客观实测指标 -->
         <div class="facts-strip reveal">
           <div class="fact-card spotlight-card">
-            <div class="fact-val mono">4.04 MB</div>
+            <div class="fact-val mono">4.61 MB</div>
             <div class="fact-title">静态单文件主程序</div>
-            <div class="fact-sub">Windows x64 Release 实测体积（<code>4,238,336</code> 字节），随手放进任意目录即可运行</div>
+            <div class="fact-sub">Windows x64 Release 实测体积（<code>4,831,744</code> 字节），随手放进任意目录即可运行</div>
           </div>
           <div class="fact-card spotlight-card">
             <div class="fact-val mono">0 个</div>
@@ -626,7 +626,7 @@
               </tr>
               <tr>
                 <td>上手与换机恢复</td>
-                <td class="col-rf"><span class="chk">✓</span> 内置大白话指南 + 恢复指引</td>
+                <td class="col-rf"><span class="chk">✓</span> <code>.rfcfg</code> 加密迁移包 + 回收站原位还原 + 大白话指南</td>
                 <td>命令行门槛高</td>
                 <td>迁移网盘成本高</td>
                 <td>偏运维向术语多</td>
@@ -639,8 +639,8 @@
         <div id="faq" class="steps-wrap reveal">
           <div class="step-pill-card spotlight-card">
             <span class="step-n">01</span>
-            <h4>添加同步文件夹</h4>
-            <p>点「+ 添加文件夹」选定本地路径，确认「云端文件夹名映射」，备注名留空即可自动对齐。</p>
+            <h4>添加同步文件夹（可选）</h4>
+            <p>点「+ 添加文件夹」选定本地路径，可同步整个目录或只勾选指定的几个一级子目录；只想当独立加密云盘用也可直接跳过。</p>
           </div>
           <div class="step-pill-card spotlight-card">
             <span class="step-n">02</span>
@@ -659,8 +659,8 @@
           <div class="faq-col">
             <h3>常见疑问</h3>
             <details class="faq-item" open>
-              <summary>为什么云端会多一层 <code>files/</code> 目录？</summary>
-              <p>为了把「现役最新文件（<code>files/</code>）」与「历史旧版本归档（<code>history/</code>）」彻底平级隔离。这样还原「全部目录」不会混入旧垃圾，定期清理过期归档也绝不会碰伤现役文件。</p>
+              <summary>为什么云端会分成 <code>sync/</code>、<code>storage/</code>、<code>history/</code> 三个目录？</summary>
+              <p>为了把「自动同步目录（<code>sync/</code>）」「手动加密仓库（<code>storage/</code>）」与「回收站（<code>history/</code>）」彻底平级隔离。仓库区可自由上传、新建文件夹、勾选下载和删除，不会与自动同步打架；定期清理回收站也不会碰伤同步和仓库里的现役文件。</p>
             </details>
             <details class="faq-item">
               <summary>定时周期关着，改文件 20 秒后怎么还是传了？</summary>
@@ -672,11 +672,15 @@
             </details>
             <details class="faq-item">
               <summary>Windows 下的 <code>config.vault</code> 绑定本机账户，换新电脑怎么迁移？</summary>
-              <p>为了防止目录被他人拷走后直接解出网盘密码与加密密钥，Windows 下的 <code>config.vault</code> 绑定了当前系统登录账户。换新电脑或重装系统时，只需按之前在设置页一键复制的「恢复指南」填回加密主密码、存储目标与目录映射，再到「云端还原」里一键解密拉回全部文件即可。</p>
+              <p>为了防止目录被他人拷走后直接解出网盘密码与加密密钥，Windows 下的 <code>config.vault</code> 绑定了当前系统登录账户。换新电脑或重装系统时，可以在旧电脑设置页导出独立口令加密的 <code>.rfcfg</code> 配置包（Argon2id + ChaCha20-Poly1305，跨 Windows / Linux 通用），到新电脑导入后逐个勾选目标与文件夹、就地重选本机路径，再到顶栏「云盘」里下载回文件即可；也支持凭「恢复指南」配合原版 rclone 手动恢复。</p>
+            </details>
+            <details class="faq-item">
+              <summary>回收站里的旧文件能直接还原回网盘吗？只想同步某几个子文件夹怎么办？</summary>
+              <p>都可以。在顶栏「云盘 → 回收站」进入对应时间戳目录，勾选文件或文件夹点「还原已选到网盘」即可通过服务端移动原位恢复（若原位已有新版，新版会自动归档到新时间戳，零丢失），也支持手动「彻底删除」释放空间。只同步部分子目录时，在文件夹编辑页把「同步内容范围」切到「仅同步指定子目录」打钩即可。</p>
             </details>
             <details class="faq-item">
               <summary>便携完整版和纯净单文件版怎么选？</summary>
-              <p>电脑没装过 <code>rclone</code> 直接下<strong>便携完整版</strong>，解压即用；本机已有 <code>rclone</code>（建议 <code>v1.67+</code>）则下仅约 1.7 MB 压缩包的<strong>纯净单文件版</strong>。</p>
+              <p>电脑没装过 <code>rclone</code> 直接下<strong>便携完整版</strong>（内置 <code>rclone v1.76.0</code>），解压即用；本机已有 <code>rclone</code>（建议 <code>v1.67+</code>）则下仅约 2.0 MB 压缩包的<strong>纯净单文件版</strong>。</p>
             </details>
           </div>
 
@@ -695,7 +699,7 @@ git clone https://github.com/HelloWorldGitHub114/RcloneFlash.git
 cd RcloneFlash
 cargo test -- --nocapture
 
-<span class="c-muted"># 构建静态单文件 Release（Windows 产物约 4.04 MB）</span>
+<span class="c-muted"># 构建静态单文件 Release（Windows 产物约 4.61 MB）</span>
 cargo build --release</code></pre>
             </div>
             <p class="linux-note">附：源码同时兼容 Linux 自行构建（需系统安装 WebKitGTK 等依赖；Linux 下凭据以 <code>0600</code> 权限存为 <code>config.json</code>，调用 rclone 使用 <code>/dev/null</code>）。</p>
@@ -709,9 +713,9 @@ cargo build --release</code></pre>
       <div class="finale-glow" aria-hidden="true"></div>
       <div class="container finale-inner reveal">
         <h2>把重要数据，轻巧同步，<br />加密存往每一处。</h2>
-        <p>约 4 MB 静态单文件 · 多目录自动同步与多盘备份 · 端到端全程加密</p>
+        <p>约 4.6 MB 静态单文件 · 多目录与子目录白名单同步 · 独立加密云盘与回收站原位还原</p>
         <div class="cta-row">
-          <a id="dl-portable-bottom" class="btn-shimmer" href="https://github.com/HelloWorldGitHub114/RcloneFlash/releases/download/v2.2.0/RcloneFlash-v2.2.0-win64-portable.zip">
+          <a id="dl-portable-bottom" class="btn-shimmer" href="https://github.com/HelloWorldGitHub114/RcloneFlash/releases/download/v2.3.0/RcloneFlash-v2.3.0-win64-portable.zip">
             <span class="btn-shimmer-inner">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
@@ -719,18 +723,18 @@ cargo build --release</code></pre>
                 <line x1="12" y1="15" x2="12" y2="3"></line>
               </svg>
               <span>下载便携完整版</span>
-              <span id="dl-portable-bottom-meta" class="cta-badge">含 rclone · 29.9 MB</span>
+              <span id="dl-portable-bottom-meta" class="cta-badge">含 rclone · 30.2 MB</span>
             </span>
           </a>
-          <a id="dl-pure-bottom" class="btn-glass" href="https://github.com/HelloWorldGitHub114/RcloneFlash/releases/download/v2.2.0/RcloneFlash-v2.2.0-win64-pure.zip">
+          <a id="dl-pure-bottom" class="btn-glass" href="https://github.com/HelloWorldGitHub114/RcloneFlash/releases/download/v2.3.0/RcloneFlash-v2.3.0-win64-pure.zip">
             <span>纯净单文件版</span>
-            <span id="dl-pure-bottom-meta" class="cta-badge muted">仅主程序 · 1.7 MB</span>
+            <span id="dl-pure-bottom-meta" class="cta-badge muted">仅主程序 · 2.0 MB</span>
           </a>
         </div>
         <div class="hero-footnote">
           <a href="https://github.com/HelloWorldGitHub114/RcloneFlash" target="_blank" rel="noopener noreferrer">前往 GitHub 仓库</a>
           <span class="sep">/</span>
-          <a id="release-link-bottom" href="https://github.com/HelloWorldGitHub114/RcloneFlash/releases/tag/v2.2.0" target="_blank" rel="noopener noreferrer">查看 Release 与 SHA-256</a>
+          <a id="release-link-bottom" href="https://github.com/HelloWorldGitHub114/RcloneFlash/releases/tag/v2.3.0" target="_blank" rel="noopener noreferrer">查看 Release 与 SHA-256</a>
         </div>
       </div>
     </section>

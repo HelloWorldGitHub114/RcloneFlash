@@ -1,6 +1,5 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -13,57 +12,6 @@ const CONFIG_FILENAME: &str = "config.vault";
 const CONFIG_FILENAME: &str = "config.json";
 const HISTORY_FILENAME: &str = "history.json";
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum SyncMode {
-    /// 仅上传新增和修改的文件。
-    Copy,
-    /// 镜像同步，并按时间归档被替换或删除的文件。
-    SyncArchive,
-    /// 云端严格跟随本地目录。
-    SyncMirror,
-}
-
-impl Default for SyncMode {
-    fn default() -> Self {
-        Self::SyncMirror
-    }
-}
-
-impl SyncMode {
-    pub const ALL: [SyncMode; 3] = [Self::SyncMirror, Self::Copy, Self::SyncArchive];
-
-    pub fn label(&self) -> &'static str {
-        match self {
-            Self::Copy => "仅增改不删",
-            Self::SyncArchive => "镜像 + 历史归档",
-            Self::SyncMirror => "镜像同步",
-        }
-    }
-
-    pub fn backend_label(&self) -> &'static str {
-        match self {
-            Self::Copy => "仅增改不删",
-            Self::SyncArchive => "镜像 + 历史归档",
-            Self::SyncMirror => "镜像同步（省空间）",
-        }
-    }
-
-    pub fn description(&self) -> &'static str {
-        match self {
-            Self::SyncMirror => "云端与本地保持一比一同步：修改覆盖、删除移除，不保留额外旧版本。",
-            Self::Copy => "只上传新增和修改的文件，本地删除的文件云端仍保留。",
-            Self::SyncArchive => "同步最新文件，并将被覆盖或删除的旧版移入云端 history 目录。",
-        }
-    }
-}
-
-impl fmt::Display for SyncMode {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.label())
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct CloudTarget {
@@ -72,7 +20,18 @@ pub struct CloudTarget {
     pub enabled: bool,
     pub protocol: String,
     pub remote_dir: String,
-    pub sync_mode: SyncMode,
+    /// 本地删除文件时是否同步移除云端 sync/ 中对应文件（关闭则仅上传新增与修改）。
+    pub sync_deletions: bool,
+    /// 是否将覆盖或删除的旧文件移入云端 history/（回收站）。
+    pub history_enabled: bool,
+    /// 回收站保留天数上限（0 表示无上限）。
+    pub history_retention_days: u64,
+    /// 单文件旧版本保留条数上限（0 表示无上限）。
+    pub history_max_versions: u32,
+    /// 同时传输文件并发数（对应 rclone --transfers，默认 2，范围 1-32）。
+    pub transfers: u32,
+    /// 同时比对文件并发数（对应 rclone --checkers，默认 4，范围 1-64）。
+    pub checkers: u32,
     pub options: BTreeMap<String, String>,
 }
 
@@ -84,7 +43,12 @@ impl Default for CloudTarget {
             enabled: true,
             protocol: "webdav".to_string(),
             remote_dir: "RcloneFlash".to_string(),
-            sync_mode: SyncMode::SyncMirror,
+            sync_deletions: true,
+            history_enabled: false,
+            history_retention_days: 30,
+            history_max_versions: 0,
+            transfers: 2,
+            checkers: 4,
             options: BTreeMap::new(),
         }
     }
@@ -93,6 +57,47 @@ impl Default for CloudTarget {
 impl CloudTarget {
     pub fn opt(&self, key: &str) -> &str {
         self.options.get(key).map(String::as_str).unwrap_or("")
+    }
+
+    pub fn clamped_retention_days(&self) -> u64 {
+        if self.history_retention_days == 0 {
+            0
+        } else {
+            self.history_retention_days.clamp(1, 3650)
+        }
+    }
+
+    pub fn clamped_max_versions(&self) -> u32 {
+        if self.history_max_versions == 0 {
+            0
+        } else {
+            self.history_max_versions.clamp(1, 500)
+        }
+    }
+
+    pub fn clamped_transfers(&self) -> u32 {
+        if self.transfers == 0 {
+            2
+        } else {
+            self.transfers.clamp(1, 32)
+        }
+    }
+
+    pub fn clamped_checkers(&self) -> u32 {
+        if self.checkers == 0 {
+            4
+        } else {
+            self.checkers.clamp(1, 64)
+        }
+    }
+
+    pub fn behavior_label(&self) -> &'static str {
+        match (self.sync_deletions, self.history_enabled) {
+            (true, false) => "镜像同步",
+            (true, true) => "同步 + 回收站",
+            (false, false) => "仅上传不删",
+            (false, true) => "仅上传 + 旧版本",
+        }
     }
 
     pub fn is_valid(&self) -> bool {
@@ -178,6 +183,9 @@ pub struct SyncFolder {
     pub remote_subdir: String,
     pub enabled: bool,
     pub target_ids: Vec<String>,
+    /// 仅同步指定的一级子目录白名单；为空表示同步整个本地目录。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub include_subdirs: Vec<String>,
 }
 
 impl Default for SyncFolder {
@@ -189,6 +197,7 @@ impl Default for SyncFolder {
             remote_subdir: String::new(),
             enabled: true,
             target_ids: Vec::new(),
+            include_subdirs: Vec::new(),
         }
     }
 }
@@ -200,6 +209,34 @@ impl SyncFolder {
 
     pub fn matches_target(&self, target_id: &str) -> bool {
         self.target_ids.is_empty() || self.target_ids.iter().any(|id| id == target_id)
+    }
+
+    pub fn is_valid_include_subdir(raw: &str) -> bool {
+        !raw.is_empty()
+            && raw != "."
+            && raw != ".."
+            && !raw.contains('/')
+            && !raw.contains('\\')
+            && !raw.chars().any(|c| c.is_control())
+    }
+
+    pub fn normalized_include_subdirs(&self) -> Vec<String> {
+        let mut seen = BTreeSet::new();
+        let mut out = Vec::new();
+        for raw in &self.include_subdirs {
+            if !Self::is_valid_include_subdir(raw) {
+                continue;
+            }
+            let dedup_key = if cfg!(windows) {
+                raw.to_lowercase()
+            } else {
+                raw.clone()
+            };
+            if seen.insert(dedup_key) {
+                out.push(raw.clone());
+            }
+        }
+        out
     }
 
     pub fn sanitize_subdir_segment(raw: &str) -> String {
@@ -232,6 +269,8 @@ fn local_folder_name(local_dir: &str) -> &str {
 pub struct AppConfig {
     pub folders: Vec<SyncFolder>,
     pub rclone_path: String,
+    /// 本机默认云端文件下载目录（留空则每次下载前弹窗选择，不随跨机配置包导出）。
+    pub download_dir: String,
     pub crypt_enabled: bool,
     pub crypt_password: String,
     pub crypt_salt: String,
@@ -244,7 +283,6 @@ pub struct AppConfig {
     pub debounce_seconds: u64,
     pub sync_interval_minutes: u64,
     pub last_sync_epoch_secs: u64,
-    pub archive_retention_days: u64,
     pub max_history_records: usize,
     pub minimize_to_tray: bool,
     pub webview_low_memory: bool,
@@ -256,6 +294,7 @@ impl Default for AppConfig {
         Self {
             folders: Vec::new(),
             rclone_path: String::new(),
+            download_dir: String::new(),
             crypt_enabled: true,
             crypt_password: String::new(),
             crypt_salt: String::new(),
@@ -268,7 +307,6 @@ impl Default for AppConfig {
             debounce_seconds: 20,
             sync_interval_minutes: 0,
             last_sync_epoch_secs: 0,
-            archive_retention_days: 30,
             max_history_records: 50,
             minimize_to_tray: false,
             webview_low_memory: false,
@@ -313,14 +351,6 @@ impl AppConfig {
             0
         } else {
             self.max_history_records.clamp(1, 2000)
-        }
-    }
-
-    pub fn clamped_retention_days(&self) -> u64 {
-        if self.archive_retention_days == 0 {
-            0
-        } else {
-            self.archive_retention_days.clamp(1, 3650)
         }
     }
 }
@@ -447,8 +477,8 @@ pub fn normalize_config(mut normalized: AppConfig) -> AppConfig {
     normalized.debounce_seconds = normalized.clamped_debounce_seconds();
     normalized.sync_interval_minutes = normalized.clamped_sync_interval_minutes();
     normalized.max_history_records = normalized.clamped_max_history();
-    normalized.archive_retention_days = normalized.clamped_retention_days();
     normalized.rclone_path = normalized.rclone_path.trim().to_string();
+    normalized.download_dir = normalized.download_dir.trim().to_string();
     for t in &mut normalized.targets {
         t.name = t.name.trim().to_string();
         if t.name.is_empty() {
@@ -456,6 +486,10 @@ pub fn normalize_config(mut normalized: AppConfig) -> AppConfig {
         }
         t.protocol = t.protocol.trim().to_string();
         t.remote_dir = t.sanitized_remote_dir();
+        t.history_retention_days = t.clamped_retention_days();
+        t.history_max_versions = t.clamped_max_versions();
+        t.transfers = t.clamped_transfers();
+        t.checkers = t.clamped_checkers();
     }
     if let Some(ref bid) = normalized.bisync_target_id {
         if !normalized.targets.iter().any(|t| &t.id == bid) {
@@ -509,6 +543,7 @@ pub fn normalize_config(mut normalized: AppConfig) -> AppConfig {
             // 指定目标全部失效时暂停，避免意外改成向所有目标写入。
             folder.enabled = false;
         }
+        folder.include_subdirs = folder.normalized_include_subdirs();
     }
 
     // 优先保留已填写的子目录，再为留空或重名的目录分配唯一名称。
@@ -537,6 +572,87 @@ pub fn normalize_config(mut normalized: AppConfig) -> AppConfig {
     normalized
 }
 
+/// 通过同目录临时文件写入、落盘并原子替换目标文件，避免中途中断损坏原文件。
+pub fn write_file_atomic(path: &Path, bytes: &[u8], restrictive_unix_mode: bool) -> Result<(), String> {
+    use std::io::Write;
+
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).map_err(|e| format!("创建目标目录失败: {e}"))?;
+
+    let mut rand_bytes = [0u8; 8];
+    getrandom::fill(&mut rand_bytes).map_err(|e| format!("生成临时文件名失败: {e}"))?;
+    let rand_hex: String = rand_bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let base_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file");
+    let tmp_path = parent.join(format!(".{base_name}.{}.{rand_hex}.tmp", std::process::id()));
+
+    let write_res: Result<(), String> = (|| {
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        if restrictive_unix_mode {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        #[cfg(not(unix))]
+        let _ = restrictive_unix_mode;
+
+        let mut file = opts
+            .open(&tmp_path)
+            .map_err(|e| format!("创建临时文件失败: {e}"))?;
+        file.write_all(bytes)
+            .map_err(|e| format!("写入临时文件失败: {e}"))?;
+        file.sync_all()
+            .map_err(|e| format!("刷新临时文件到磁盘失败: {e}"))?;
+        Ok(())
+    })();
+
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+        };
+        let src: Vec<u16> = tmp_path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let dst: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let ok = unsafe {
+            MoveFileExW(
+                src.as_ptr(),
+                dst.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        };
+        if ok == 0 {
+            let os_err = std::io::Error::last_os_error();
+            let _ = fs::remove_file(&tmp_path);
+            return Err(format!("替换目标文件失败: {os_err}"));
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        if let Err(e) = fs::rename(&tmp_path, path) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(format!("替换目标文件失败: {e}"));
+        }
+        if let Ok(dir) = fs::File::open(parent) {
+            let _ = dir.sync_all();
+        }
+    }
+
+    Ok(())
+}
+
 pub fn save_config(data_dir: &Path, cfg: &AppConfig) -> Result<(), String> {
     fs::create_dir_all(data_dir).map_err(|e| format!("创建配置目录失败: {e}"))?;
     let normalized = normalize_config(cfg.clone());
@@ -549,14 +665,7 @@ pub fn save_config(data_dir: &Path, cfg: &AppConfig) -> Result<(), String> {
     let payload = json;
 
     let cfg_path = data_dir.join(CONFIG_FILENAME);
-    fs::write(&cfg_path, payload).map_err(|e| format!("写入配置失败: {e}"))?;
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&cfg_path, fs::Permissions::from_mode(0o600));
-    }
-
+    write_file_atomic(&cfg_path, &payload, true).map_err(|e| format!("写入配置失败: {e}"))?;
     Ok(())
 }
 
@@ -863,7 +972,7 @@ pub fn build_recovery_guide_text(cfg: &AppConfig) -> String {
     for folder in &cfg.folders {
         let subdir = folder.sanitized_remote_subdir();
         let status = if folder.enabled { "启用" } else { "停用" };
-        lines.push(format!("{} [{status}]：{} → files/{subdir}", folder.name, folder.local_dir));
+        lines.push(format!("{} [{status}]：{} → sync/{subdir}", folder.name, folder.local_dir));
     }
     lines.push(String::new());
     lines.push("已配置存储目标:".to_string());
@@ -881,6 +990,6 @@ pub fn build_recovery_guide_text(cfg: &AppConfig) -> String {
     lines.push("使用标准 rclone CLI 恢复方法:".to_string());
     lines.push("1. 运行 rclone config 创建对应协议远端（如 webdav / s3 / sftp / onedrive 等）；".to_string());
     lines.push("2. 若已开启端到端加密，再创建一个 crypt 远端，remote 指向 <目标远端>:<远端路径>，并设置 filename_encryption=standard、directory_name_encryption=true 以及上述 password 与 password2；".to_string());
-    lines.push("3. 加密时执行 rclone copy <crypt名称>:files/<子目录> <本地恢复路径>；未加密时源路径为 <目标远端>:<远端路径>/files/<子目录>。要还原全部目录，直接使用 files；历史版本在同级 history/<子目录> 下。".to_string());
+    lines.push("3. 云端三大目录分别为：sync/<子目录>（自动同步目录）、storage（独立仓库）与 history（回收站，内分 history/sync/<子目录> 与 history/storage）。加密时执行 rclone copy <crypt名称>:sync/<子目录> <本地恢复路径>（或将 sync 替换为 storage / history）；未加密时源路径为 <目标远端>:<远端路径>/sync/<子目录>。".to_string());
     lines.join("\n")
 }

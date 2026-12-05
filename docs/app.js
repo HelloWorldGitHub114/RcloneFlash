@@ -275,7 +275,7 @@
         pill: "当前：界面交互态",
         isTray: false,
         title: "复用系统 WebView2，免内嵌整套浏览器",
-        desc: "打开窗口配置或查看同步历史时，界面基于系统 WebView2 与零框架 HTML/CSS/JS 运行，直接静态链接加载器，主程序保持约 4 MB 轻巧体积。",
+        desc: "打开窗口配置或查看同步历史时，界面基于系统 WebView2 与零框架 HTML/CSS/JS 运行，直接静态链接加载器，主程序保持约 4.6 MB 轻巧体积。",
         code: "staticVCRuntime + WebView2LoaderStatic · 0 外挂 DLL",
       },
       lowmem: {
@@ -355,8 +355,8 @@
         chip.addEventListener("click", () => {
           viz.querySelectorAll(".route-chip").forEach((c) => c.classList.toggle("active", c === chip));
           viz.dataset.filter = chip.dataset.route;
-          $("rt-dav-path").textContent = chip.dataset.route === "app" ? "files/AppData/（专属目标）" : "files/Obsidian/ · files/AppData/";
-          $("rt-s3-path").textContent = chip.dataset.route === "app" ? "（未路由此目录）" : "files/Obsidian/";
+          $("rt-dav-path").textContent = chip.dataset.route === "app" ? "sync/AppData/（专属目标）" : "sync/Obsidian/ · sync/AppData/";
+          $("rt-s3-path").textContent = chip.dataset.route === "app" ? "（未路由此目录）" : "sync/Obsidian/";
         });
       });
     }
@@ -387,7 +387,7 @@
       function triggerSyncDone() {
         syncedPause = 4;
         statusEl.innerHTML = "已加密同步 <strong>Obsidian 笔记</strong>";
-        subEl.textContent = "仅传输改动目录 · 耗时 0.6s · 校验 248 项";
+        subEl.textContent = "精准增量单文件直传 · 耗时 0.4s · 0 冗余扫描";
         renderDebounce();
       }
 
@@ -418,10 +418,10 @@
 
     // 7.3 真绿色免安装目录节点解释
     const CAP_TEXT = {
-      vault: "配置与密钥经当前 Windows 账户 DPAPI 加密，本机任意换盘符挪动目录照常读取，但别人拷去其他电脑无法解密；换新电脑时凭设置页「复制恢复指南」重建配置并一键还原云端数据。",
+      vault: "配置与密钥经当前 Windows 账户 DPAPI 加密，本机任意换盘符挪动目录照常读取，但别人拷去其他电脑无法解密；换新电脑可在设置页导出独立口令加密的 .rfcfg 配置包跨机迁移。",
       bisync: "按 <目标>_<文件夹> 独立保存上次双向对账快照账本（.lst）与锁文件，精确识别两端各自增删改。",
       webview: "将 WebView2 运行时数据隔离在程序同级目录（低内存模式用 webview2-low/），不污染 C 盘 AppData。",
-      cloud: "云端用 files/<映射名>/ 存最新文件、history/<映射名>/日期时间/ 存旧版归档，两区物理隔离绝不混杂。",
+      cloud: "云端用 sync/<映射名>/ 存自动同步文件、storage/ 作手动独立仓库、history/ 作回收站，三区物理隔离绝不混杂。",
     };
     document.querySelectorAll(".cap-node").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -434,9 +434,9 @@
     const MODES = {
       archive: {
         arrow: "→",
-        files: '<div class="file-chip add">+ 新增方案.md</div><div class="file-chip mod">✓ 更新为最新版数据.xlsx</div><div class="file-chip gone">− 从现役区移出草稿.txt</div>',
+        files: '<div class="file-chip add">+ 新增方案.md</div><div class="file-chip mod">✓ 更新为最新版数据.xlsx</div><div class="file-chip gone">− 从同步区移出草稿.txt</div>',
         hist: '<div class="file-chip hist">↳ 保留旧版数据.xlsx</div><div class="file-chip hist">↳ 保留已删草稿.txt</div>',
-        note: "既保持现役目录清爽，又留好按天自动清理的旧版本后悔药（填 0 永久保留）。",
+        note: "既保持同步目录清爽，又能为每个存储目标单独设置单文件保留版本数与保留天数上限；在「云盘 → 回收站」支持一键原位还原或手动彻底删除。",
       },
       mirror: {
         arrow: "→",
