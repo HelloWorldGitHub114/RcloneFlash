@@ -1275,18 +1275,19 @@ html[data-theme="light"] .cipher-output { color: var(--accent); }
 /* 第四幕：透明安全金库 */
 .vault-grid {
   display: grid;
-  grid-template-columns: 1.15fr 0.85fr;
+  grid-template-columns: 1fr 1fr;
   gap: 20px;
+  align-items: stretch;
 }
 .vault-card {
   border-radius: 22px;
-  padding: 26px;
+  padding: 24px 26px;
   background: var(--glass);
   backdrop-filter: blur(18px);
   border: 1px solid var(--border);
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 16px;
 }
 .vault-card.good { border-top: 2px solid var(--ok); }
 .vault-card.boundary { border-top: 2px solid var(--warn); }
@@ -1296,31 +1297,70 @@ html[data-theme="light"] .cipher-output { color: var(--accent); }
   align-items: center;
   justify-content: space-between;
   gap: 16px;
+  min-height: 76px;
 }
-.shield-visual { width: 120px; height: 120px; flex-shrink: 0; }
+.vault-head-text {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+.vault-sub {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-sub);
+  line-height: 1.5;
+}
+.shield-visual,
+.boundary-visual {
+  width: 76px;
+  height: 76px;
+  flex-shrink: 0;
+}
+.boundary-visual { color: var(--warn); }
 .shield-svg { width: 100%; height: 100%; }
-.s-ring {
+.s-ring,
+.b-ring {
   fill: none;
   stroke: var(--border-hi);
-  stroke-width: 1.6;
-  stroke-dasharray: 6 6;
+  stroke-width: 3;
+  stroke-dasharray: 8 8;
   transition: stroke 0.25s, stroke-width 0.25s, filter 0.25s;
 }
+.b-ring.inner {
+  stroke: var(--warn);
+  stroke-opacity: 0.34;
+  stroke-dasharray: 6 8;
+}
+.b-shield {
+  fill: var(--warn-soft);
+  stroke: var(--warn);
+  stroke-width: 5;
+  stroke-linejoin: round;
+  filter: drop-shadow(0 0 8px rgba(251, 191, 36, 0.28));
+}
+html[data-theme="light"] .b-shield { filter: none; }
 .s-ring.active {
   stroke: var(--ok);
-  stroke-width: 3;
+  stroke-width: 5.5;
   stroke-dasharray: none;
   filter: drop-shadow(0 0 8px rgba(52, 211, 153, 0.7));
 }
+html[data-theme="light"] .s-ring.active { filter: none; }
 .s-core { color: var(--ok); }
 
-.layer-list { display: flex; flex-direction: column; gap: 8px; }
+.layer-list, .boundary-list {
+  display: grid;
+  grid-template-rows: repeat(4, 1fr);
+  gap: 10px;
+  flex: 1;
+}
 .layer-item {
   width: 100%;
   display: flex;
   align-items: flex-start;
   gap: 14px;
-  padding: 13px 14px;
+  padding: 13px 15px;
   border-radius: 14px;
   border: 1px solid var(--border);
   background: var(--surface-soft);
@@ -1334,6 +1374,10 @@ html[data-theme="light"] .cipher-output { color: var(--accent); }
   border-color: var(--ok);
   background: rgba(52, 211, 153, 0.08);
 }
+html[data-theme="light"] .layer-item:hover,
+html[data-theme="light"] .layer-item.active {
+  background: rgba(5, 150, 105, 0.07);
+}
 .layer-idx {
   font-family: Consolas, monospace;
   font-size: 12px;
@@ -1345,18 +1389,31 @@ html[data-theme="light"] .cipher-output { color: var(--accent); }
   flex-shrink: 0;
   margin-top: 2px;
 }
+.layer-idx.warn {
+  color: var(--warn);
+  background: var(--warn-soft);
+}
 .layer-item strong { display: block; font-size: 14.5px; margin-bottom: 3px; }
 .layer-item p { margin: 0; font-size: 13px; color: var(--text-sub); line-height: 1.6; }
 
-.boundary-list { display: flex; flex-direction: column; gap: 12px; }
 .boundary-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
   padding: 13px 15px;
   border-radius: 14px;
   background: var(--surface-soft);
   border: 1px solid var(--border);
-  border-left: 3px solid rgba(251, 191, 36, 0.65);
+  transition: border-color 0.2s, background 0.2s;
 }
-.boundary-item h4 { margin: 0 0 4px; font-size: 14px; font-weight: 700; }
+.boundary-item:hover {
+  border-color: var(--warn);
+  background: rgba(251, 191, 36, 0.07);
+}
+html[data-theme="light"] .boundary-item:hover {
+  background: rgba(180, 83, 9, 0.06);
+}
+.boundary-item h4 { margin: 0 0 3px; font-size: 14.5px; font-weight: 700; }
 .boundary-item p { margin: 0; font-size: 13px; color: var(--text-sub); line-height: 1.6; }
 
 /* 第五幕：对比表 + 3步 + FAQ + 终端 */
@@ -1548,6 +1605,7 @@ html[data-theme="light"] .cipher-output { color: var(--accent); }
   .cipher-bridge { width: 100%; flex-direction: row; justify-content: center; }
   .beam-track { display: none; }
   .lifecycle-tabs, .lifecycle-body, .facts-strip, .vault-grid, .bottom-split { grid-template-columns: 1fr; }
+  .layer-list, .boundary-list { grid-template-rows: auto; }
   .span-7, .span-5 { grid-column: span 12; }
   .steps-wrap { grid-template-columns: 1fr; }
   .route-viz { grid-template-columns: 1fr; gap: 12px; }

@@ -500,16 +500,19 @@
           <!-- 左侧：可交互 4 层防护盾 -->
           <div class="vault-card good spotlight-card">
             <div class="vault-top">
-              <span class="arena-tag ok">本地与云端保护</span>
+              <div class="vault-head-text">
+                <span class="arena-tag ok">本地与云端保护</span>
+                <p class="vault-sub">4 层客户端防护，点击或悬停可逐层点亮右侧护盾</p>
+              </div>
               <div class="shield-visual">
                 <svg viewBox="0 0 220 220" class="shield-svg" aria-hidden="true">
                   <circle class="s-ring r4" cx="110" cy="110" r="96"></circle>
-                  <circle class="s-ring r3" cx="110" cy="110" r="74"></circle>
-                  <circle class="s-ring r2" cx="110" cy="110" r="52"></circle>
-                  <circle class="s-ring r1 active" cx="110" cy="110" r="30"></circle>
-                  <g class="s-core" transform="translate(98, 98)">
-                    <rect x="2" y="10" width="20" height="12" rx="3" fill="none" stroke="currentColor" stroke-width="2"></rect>
-                    <path d="M7 10V7a5 5 0 0 1 10 0v3" fill="none" stroke="currentColor" stroke-width="2"></path>
+                  <circle class="s-ring r3" cx="110" cy="110" r="76"></circle>
+                  <circle class="s-ring r2" cx="110" cy="110" r="56"></circle>
+                  <circle class="s-ring r1 active" cx="110" cy="110" r="36"></circle>
+                  <g class="s-core" transform="translate(89, 89) scale(1.75)">
+                    <rect x="2" y="10" width="20" height="12" rx="3" fill="var(--ok-soft)" stroke="currentColor" stroke-width="2.4"></rect>
+                    <path d="M7 10V7a5 5 0 0 1 10 0v3" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"></path>
                   </g>
                 </svg>
               </div>
@@ -549,26 +552,50 @@
 
           <!-- 右侧：使用前提与限制 -->
           <div class="vault-card boundary spotlight-card">
-            <div class="vault-top-plain">
-              <span class="arena-tag warn">使用前提与限制</span>
+            <div class="vault-top">
+              <div class="vault-head-text">
+                <span class="arena-tag warn">使用前提与限制</span>
+                <p class="vault-sub">明确披露防护边界与使用前提，不做黑盒承诺</p>
+              </div>
+              <div class="boundary-visual" aria-hidden="true">
+                <svg viewBox="0 0 220 220" class="shield-svg">
+                  <circle class="b-ring" cx="110" cy="110" r="96"></circle>
+                  <circle class="b-ring inner" cx="110" cy="110" r="70"></circle>
+                  <path class="b-shield" d="M110 56L154 74V109C154 139.5 135.4 160.2 110 168C84.6 160.2 66 139.5 66 109V74L110 56Z"></path>
+                  <path d="M110 88V120" fill="none" stroke="currentColor" stroke-width="7.5" stroke-linecap="round"></path>
+                  <circle cx="110" cy="138" r="5" fill="currentColor"></circle>
+                </svg>
+              </div>
             </div>
 
             <div class="boundary-list">
               <div class="boundary-item">
-                <h4>01 · 本地目录不加密</h4>
-                <p>为了能直接用常用软件打开编辑，本地文件夹保持明文。如果担心电脑丢了被拆硬盘，建议开启系统自带的 BitLocker。</p>
+                <span class="layer-idx warn">01</span>
+                <div>
+                  <h4>本地目录不加密</h4>
+                  <p>为了能直接用常用软件打开编辑，本地文件夹保持明文。如果担心电脑丢了被拆硬盘，建议开启系统自带的 BitLocker。</p>
+                </div>
               </div>
               <div class="boundary-item">
-                <h4>02 · 防不住本机木马</h4>
-                <p>DPAPI 防的是别人把硬盘或目录拷走；如果电脑本身中了和当前账户同权限的病毒，它照样能读你的文件和调用 DPAPI。</p>
+                <span class="layer-idx warn">02</span>
+                <div>
+                  <h4>防不住本机木马</h4>
+                  <p>DPAPI 防的是别人把硬盘或目录拷走；如果电脑本身中了和当前账户同权限的病毒，它照样能读你的文件和调用 DPAPI。</p>
+                </div>
               </div>
               <div class="boundary-item">
-                <h4>03 · 主密码丢了找不回</h4>
-                <p>软件不会把密码传到任何服务器，没有找回密码功能。<strong>主密码忘了又没留恢复指南，云端密文谁都解不开</strong>。</p>
+                <span class="layer-idx warn">03</span>
+                <div>
+                  <h4>主密码丢了找不回</h4>
+                  <p>软件不会把密码传到任何服务器，没有找回密码功能。<strong>主密码忘了又没留恢复指南，云端密文谁都解不开</strong>。</p>
+                </div>
               </div>
               <div class="boundary-item">
-                <h4>04 · 传输加密看网盘地址</h4>
-                <p>开启 crypt 后文件内容已是密文，但登录网盘的账号密码仍走网络传输，填写 WebDAV / S3 地址时请确保使用 <code>https://</code>。</p>
+                <span class="layer-idx warn">04</span>
+                <div>
+                  <h4>传输加密看网盘地址</h4>
+                  <p>开启 crypt 后文件内容已是密文，但登录网盘的账号密码仍走网络传输，填写 WebDAV / S3 地址时请确保使用 <code>https://</code>。</p>
+                </div>
               </div>
             </div>
           </div>
