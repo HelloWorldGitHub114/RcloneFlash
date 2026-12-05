@@ -270,39 +270,39 @@
         gpuOff: false,
         rendererBadge: "按需运行",
         gpuBadge: "按需运行",
-        rendererDesc: "复用 Windows 自带运行时，免内嵌独立 Chromium 内核",
-        gpuDesc: "标准模式下提供硬件加速渲染，可在设置页一键关闭",
-        pill: "当前：界面交互态",
+        rendererDesc: "借用 Windows 自带组件画界面，不用塞一整套浏览器进安装包",
+        gpuDesc: "让界面滚动更顺滑，在设置里可以一键关闭进一步省内存",
+        pill: "当前：打开窗口正常使用",
         isTray: false,
-        title: "复用系统 WebView2，免内嵌整套浏览器",
-        desc: "打开窗口配置或查看同步历史时，界面基于系统 WebView2 与零框架 HTML/CSS/JS 运行，直接静态链接加载器，主程序保持约 4.6 MB 轻巧体积。",
-        code: "staticVCRuntime + WebView2LoaderStatic · 0 外挂 DLL",
+        title: "借用系统自带组件，安装包瘦身到 4.6 MB",
+        desc: "打开窗口设置网盘或翻看云盘文件时，软件直接调用 Windows 自带的界面组件运行，不像常见桌面软件那样动辄捆绑上百 MB 的内置浏览器。",
+        code: "技术参数：staticVCRuntime + WebView2LoaderStatic · 0 外挂 DLL",
       },
       lowmem: {
         rendererOff: false,
         gpuOff: true,
-        rendererBadge: "低内存回收",
-        gpuBadge: "已禁用 GPU",
-        rendererDesc: "启用 SetMemoryUsageTargetLevel 低内存回收策略，限制 V8 堆与单渲染进程",
-        gpuDesc: "追加 --disable-gpu --disable-gpu-compositing，关闭独立 GPU 合成进程",
+        rendererBadge: "省内存模式",
+        gpuBadge: "已关闭加速",
+        rendererDesc: "开启低内存回收策略，限制界面内存占用并缩减子进程",
+        gpuDesc: "关闭独立显卡合成进程，老旧笔记本开着窗口也轻松",
         pill: "当前：网页低内存模式",
         isTray: false,
-        title: "开着窗口也能关掉 GPU 合成进一步省内存",
-        desc: "在「设置」中开启「网页低内存模式」并一键重建窗口后，自动关闭硬件 GPU 合成并触发 WebView2 低内存回收级别，低配轻薄本也能轻松开窗常看。",
-        code: "--disable-gpu --disable-gpu-compositing --renderer-process-limit=1",
+        title: "开着窗口也能关掉显卡加速，低配电脑更省内存",
+        desc: "在「设置」里打开「网页低内存模式」并一键重启窗口后，会自动关掉界面显卡加速并加强内存回收，内存吃紧的轻薄本常开窗口也不卡。",
+        code: "技术参数：--disable-gpu --disable-gpu-compositing --renderer-process-limit=1",
       },
       tray: {
         rendererOff: true,
         gpuOff: true,
-        rendererBadge: "已销毁 · 0 进程",
-        gpuBadge: "已销毁 · 0 进程",
-        rendererDesc: "关闭窗口时后端主动销毁 WebviewWindow，渲染子进程彻底退出",
-        gpuDesc: "随窗口销毁一并退出，后台挂机期间不再占用浏览器资源",
-        pill: "当前：托盘挂机态（WebView2 进程数 0）",
+        rendererBadge: "已关闭 · 0 进程",
+        gpuBadge: "已关闭 · 0 进程",
+        rendererDesc: "关闭窗口时直接销毁整个界面窗口，浏览器渲染进程彻底退出",
+        gpuDesc: "随窗口关闭一并退出，后台挂机期间不吃界面内存",
+        pill: "当前：缩进托盘挂机（界面进程 0 个）",
         isTray: true,
-        title: "关窗直接销毁界面进程，只留单个 Rust 后台守护",
-        desc: "开启托盘常驻并关闭主窗口时，后端直接销毁窗口实例而非仅隐藏窗口，只保留轻量的 Rust 文件监听与定时同步服务，从托盘双击时再按需重建窗口。",
-        code: "WindowEvent::CloseRequested → destroy WebviewWindow（仅留 Rust 主进程）",
+        title: "关窗直接销毁界面，后台只留一个极轻小程序",
+        desc: "开启托盘挂后台并关闭窗口后，程序会彻底释放整个界面而不是偷偷藏起来，后台只留一个极轻的小核心盯着文件改动，双击托盘图标时再瞬间恢复窗口。",
+        code: "技术参数：WindowEvent::CloseRequested → destroy WebviewWindow（仅留 Rust 主进程）",
       },
     };
 
@@ -355,8 +355,8 @@
         chip.addEventListener("click", () => {
           viz.querySelectorAll(".route-chip").forEach((c) => c.classList.toggle("active", c === chip));
           viz.dataset.filter = chip.dataset.route;
-          $("rt-dav-path").textContent = chip.dataset.route === "app" ? "sync/AppData/（专属目标）" : "sync/Obsidian/ · sync/AppData/";
-          $("rt-s3-path").textContent = chip.dataset.route === "app" ? "（未路由此目录）" : "sync/Obsidian/";
+          $("rt-dav-path").textContent = chip.dataset.route === "app" ? "sync/软件数据/（只传到这个网盘）" : "sync/笔记/ · sync/软件数据/";
+          $("rt-s3-path").textContent = chip.dataset.route === "app" ? "（不传这个文件夹）" : "sync/笔记/";
         });
       });
     }
@@ -386,28 +386,28 @@
 
       function triggerSyncDone() {
         syncedPause = 4;
-        statusEl.innerHTML = "已加密同步 <strong>Obsidian 笔记</strong>";
-        subEl.textContent = "精准增量单文件直传 · 耗时 0.4s · 0 冗余扫描";
+        statusEl.innerHTML = "已自动同步 <strong>论文与笔记</strong>";
+        subEl.textContent = "只上传刚改过的文件 · 耗时 0.4 秒";
         renderDebounce();
       }
 
       function resetCountdown(label) {
         syncedPause = 0;
         sec = 20;
-        statusEl.innerHTML = `检测到 <strong>${label}</strong> 改动`;
-        subEl.textContent = "防抖合并中，结束后仅同步「Obsidian 笔记」";
+        statusEl.innerHTML = `检测到 <strong>${label}</strong> 刚保存`;
+        subEl.textContent = "等停手几秒再合并上传，只同步「论文与笔记」";
         renderDebounce();
       }
 
       $("btn-sim-skip")?.addEventListener("click", triggerSyncDone);
-      $("btn-sim-edit")?.addEventListener("click", () => resetCountdown("笔记.md（重置）"));
+      $("btn-sim-edit")?.addEventListener("click", () => resetCountdown("毕业论文.docx（重新计时）"));
 
       renderDebounce();
       setInterval(() => {
         if (document.hidden) return;
         if (syncedPause > 0) {
           syncedPause--;
-          if (syncedPause === 0) resetCountdown("笔记.md");
+          if (syncedPause === 0) resetCountdown("毕业论文.docx");
           return;
         }
         sec--;
@@ -416,12 +416,12 @@
       }, 1000);
     }
 
-    // 7.3 真绿色免安装目录节点解释
+    // 7.3 绿色免安装目录节点解释
     const CAP_TEXT = {
-      vault: "配置与密钥经当前 Windows 账户 DPAPI 加密，本机任意换盘符挪动目录照常读取，但别人拷去其他电脑无法解密；换新电脑可在设置页导出独立口令加密的 .rfcfg 配置包跨机迁移。",
-      bisync: "按 <目标>_<文件夹> 独立保存上次双向对账快照账本（.lst）与锁文件，精确识别两端各自增删改。",
-      webview: "将 WebView2 运行时数据隔离在程序同级目录（低内存模式用 webview2-low/），不污染 C 盘 AppData。",
-      cloud: "云端用 sync/<映射名>/ 存自动同步文件、storage/ 作手动独立仓库、history/ 作回收站，三区物理隔离绝不混杂。",
+      vault: "账号和加密密码都用当前 Windows 账户加密锁在 config.vault（DPAPI）里，本机随便换盘挪动文件夹都能照常打开，别人拷去其他电脑却解不开；换新电脑时可在设置页导出带口令的 .rfcfg 迁移包一键搬家。",
+      bisync: "记录两台电脑上次双向同步的对照状态，精准分辨哪边新增、改了或删了什么，避免误覆盖。",
+      webview: "把软件界面产生的缓存全都锁在程序旁边的目录里，不往系统 C 盘乱写零散文件，删掉目录就干干净净。",
+      cloud: "网盘里分成 sync/（自动同步）、storage/（手动独立加密云盘）和 history/（回收站）三个独立目录，互不干扰。",
     };
     document.querySelectorAll(".cap-node").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -430,31 +430,31 @@
       });
     });
 
-    // 7.4 四种同步模式模拟器
+    // 7.4 四种备份方式模拟器
     const MODES = {
       archive: {
         arrow: "→",
         files: '<div class="file-chip add">+ 新增方案.md</div><div class="file-chip mod">✓ 更新为最新版数据.xlsx</div><div class="file-chip gone">− 从同步区移出草稿.txt</div>',
         hist: '<div class="file-chip hist">↳ 保留旧版数据.xlsx</div><div class="file-chip hist">↳ 保留已删草稿.txt</div>',
-        note: "既保持同步目录清爽，又能为每个存储目标单独设置单文件保留版本数与保留天数上限；在「云盘 → 回收站」支持一键原位还原或手动彻底删除。",
+        note: "最推荐的日常模式：同步区保持清爽，改坏或误删的旧文件会自动进回收站，在「云盘 → 回收站」可以一键放回原位，也能设置保留几个版本或保留多少天。",
       },
       mirror: {
         arrow: "→",
         files: '<div class="file-chip add">+ 新增方案.md</div><div class="file-chip mod">✓ 覆盖为最新版数据.xlsx</div><div class="file-chip gone">× 同步删除草稿.txt</div>',
-        hist: '<div class="file-chip empty">不写归档 · 最省网盘空间</div>',
-        note: "云端与本地严格保持 1:1 一致，最适合空间有限的网盘或第二份镜像副本盘。",
+        hist: '<div class="file-chip empty">不留旧版 · 最省网盘空间</div>',
+        note: "网盘和电脑保持完全一模一样，不额外存历史版本，适合空间比较紧张的网盘或第二份镜像副本。",
       },
       copy: {
         arrow: "→",
-        files: '<div class="file-chip add">+ 新增方案.md</div><div class="file-chip mod">✓ 更新为最新版数据.xlsx</div><div class="file-chip add">✓ 云端继续保留草稿.txt</div>',
-        hist: '<div class="file-chip empty">只增改不删 · 永不主动删除</div>',
-        note: "本地手滑删掉的文件云端照样留着，非常适合移动硬盘只增不减的长期冷归档。",
+        files: '<div class="file-chip add">+ 新增方案.md</div><div class="file-chip mod">✓ 更新为最新版数据.xlsx</div><div class="file-chip add">✓ 网盘继续保留草稿.txt</div>',
+        hist: '<div class="file-chip empty">只传不删 · 永不主动删除</div>',
+        note: "就算电脑上手滑把文件删了，网盘或移动硬盘里也照样留着，非常适合长期冷备份存档。",
       },
       bisync: {
         arrow: "⇄",
-        files: '<div class="file-chip add">⇄ 合并两端新增与改动</div><div class="file-chip mod">⇄ 冲突留 conflict 副本</div><div class="file-chip gone">⇄ 单端删除同步反映</div>',
-        hist: '<div class="file-chip hist">↳ 冲突与被替换旧版归档</div>',
-        note: "两台电脑自由修改自动双向合并，开启「自动参与全量同步」后还会把最新结果分发给其他副本盘。",
+        files: '<div class="file-chip add">⇄ 两边新增和修改自动合并</div><div class="file-chip mod">⇄ 同时改了同一份就两份都留</div><div class="file-chip gone">⇄ 哪边删了另一边也跟着删</div>',
+        hist: '<div class="file-chip hist">↳ 被替换的旧版也进回收站</div>',
+        note: "家里电脑和公司电脑两边都能改、自动合并同步，不用怕覆盖丢内容，还能顺手把最新结果再备一份到其他网盘。",
       },
     };
     document.querySelectorAll(".mode-pill").forEach((pill) => {
@@ -529,7 +529,7 @@
         $("dl-portable").href = portable.browser_download_url;
         $("dl-portable-bottom").href = portable.browser_download_url;
         if (portable.size) {
-          const text = `含 rclone · ${fmtMB(portable.size)}`;
+          const text = `新手直接点这个 · ${fmtMB(portable.size)}`;
           $("dl-portable-meta").textContent = text;
           $("dl-portable-bottom-meta").textContent = text;
         }
@@ -538,7 +538,7 @@
         $("dl-pure").href = pure.browser_download_url;
         $("dl-pure-bottom").href = pure.browser_download_url;
         if (pure.size) {
-          const text = `仅主程序 · ${fmtMB(pure.size)}`;
+          const text = `已有 rclone 可选 · ${fmtMB(pure.size)}`;
           $("dl-pure-meta").textContent = text;
           $("dl-pure-bottom-meta").textContent = text;
         }

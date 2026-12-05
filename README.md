@@ -4,7 +4,7 @@
 
 # RcloneFlash
 
-**轻量 · 真绿色 · 本地明文直改 + 云端端到端加密的 Rclone 桌面同步客户端**
+**免费开源 · 绿色免安装的加密网盘与多盘自动备份工具（Windows / Linux）**
 
 [![Rust](https://img.shields.io/badge/Rust-1.80%2B-orange?style=flat-square&logo=rust)](https://www.rust-lang.org/)
 [![Tauri](https://img.shields.io/badge/Tauri-v2-24C8DB?style=flat-square&logo=tauri)](https://v2.tauri.app/)
@@ -12,9 +12,21 @@
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux-6366F1?style=flat-square)](#从源码构建)
 [![License](https://img.shields.io/badge/License-Apache--2.0-0F9F6E?style=flat-square)](LICENSE)
 
-[项目官网（GitHub Pages）](https://helloworldgithub114.github.io/RcloneFlash/) · [下载最新版 Release](https://github.com/HelloWorldGitHub114/RcloneFlash/releases/latest)
+[项目官网（中文介绍与新手下载）](https://helloworldgithub114.github.io/RcloneFlash/) · [下载最新版 Release](https://github.com/HelloWorldGitHub114/RcloneFlash/releases/latest)
 
 </div>
+
+---
+
+## 一句话看懂 RcloneFlash 是干嘛的
+
+一个只有约 **4.6 MB**、绿色免安装的免费开源桌面工具，连接你自己已有的网盘（坚果云、OneDrive、Google Drive、NAS 或移动硬盘等）。**「自动多盘备份」与「本地加密上传」互不绑死，可以单独用，也可以一起开**：
+
+- **想省心防丢**：电脑里的论文、笔记、重要资料一保存就自动备份到一个或多个网盘/硬盘（可只勾指定子目录），改坏误删能从回收站一键找回旧版；
+- **想防网盘偷看与和谐**：开启加密后，电脑上照常打开编辑，上传前自动把文件名和内容锁成乱码，网盘平台自己都看不懂；不想同步本地文件夹也能直接进「云盘」当独立加密私人网盘传文件；
+- **轻巧干净**：不弹广告、不往 C 盘乱塞垃圾，关掉窗口缩进托盘时彻底释放界面进程，后台几乎不占内存。
+
+> 新手直接去 [项目官网](https://helloworldgithub114.github.io/RcloneFlash/) 下载 **「开箱即用版（Portable）」**，解压双击即可使用；下面是面向进阶用户与开发者的技术特性与安全细节。
 
 ---
 
@@ -26,7 +38,7 @@
 - **Electron / 重型网盘客户端**：打开就占上百 MB 内存，后台挂机也降不下来；还常往系统盘写满配置、日志和更新缓存，甚至把文件绑死在单一云盘生态里；
 - **网盘官方同步盘**：极少自带客户端零知识加密，云盘服务商和第三方能直接看到所有文件名与内容；想同时多盘冗余备份得装好几个客户端。
 
-**RcloneFlash** 基于 **Tauri v2（Rust 后端 + 零框架原生 HTML/CSS/JS 前端）** 驱动标准 `rclone` 内核：平时在本地文件夹**像普通文件一样直接读写明文**，同步时自动在客户端侧完成 **`rclone crypt` 文件名、目录名与内容端到端加密**后上传至一个或多个网盘/移动硬盘，并支持主盘双向同步、防抖监听、过期历史归档与一键快照还原。
+**RcloneFlash** 基于 **Tauri v2（Rust 后端 + 零框架原生 HTML/CSS/JS 前端）** 驱动标准 `rclone` 内核：本地目录照常明文读写，按需开启 `rclone crypt` 文件名、目录名与内容端到端加密后同步至多个网盘/移动硬盘，支持主盘双向同步、独立加密仓库与回收站原位还原。
 
 ---
 
