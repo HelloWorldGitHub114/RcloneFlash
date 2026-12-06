@@ -1,4 +1,7 @@
-use crate::config::{normalize_config, write_file_atomic, AppConfig, CloudTarget, SyncFolder};
+use crate::config::{
+    normalize_config, write_file_atomic, AppConfig, CloudTarget, FolderFilterMode,
+    FolderSyncDirection, SyncFolder,
+};
 use argon2::{Algorithm, Argon2, Params, Version};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
@@ -71,6 +74,18 @@ pub struct ExportedFolder {
     pub remote_subdir: String,
     pub enabled: bool,
     pub target_scope: TargetScope,
+    #[serde(default)]
+    pub filter_mode: FolderFilterMode,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub filter_rules: Vec<String>,
+    #[serde(default)]
+    pub sync_direction: FolderSyncDirection,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bisync_target_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull_source_target_id: Option<String>,
+    #[serde(default)]
+    pub pull_delete_local: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub include_subdirs: Vec<String>,
 }
@@ -189,6 +204,12 @@ pub struct PreviewFolder {
     pub missing_target_ids: Vec<String>,
     pub dir_probe: DirProbeResult,
     pub subdir_conflict_with: Option<String>,
+    pub filter_mode: FolderFilterMode,
+    pub filter_rules: Vec<String>,
+    pub sync_direction: FolderSyncDirection,
+    pub bisync_target_id: Option<String>,
+    pub pull_source_target_id: Option<String>,
+    pub pull_delete_local: bool,
     pub include_subdirs: Vec<String>,
 }
 
@@ -405,12 +426,20 @@ pub fn build_backup_payload(cfg: &AppConfig, req: &ExportRequest) -> Result<Back
                 },
                 remote_subdir: f.sanitized_remote_subdir(),
                 enabled: f.enabled,
-                target_scope: if f.target_ids.is_empty() {
+                target_scope: if f.sync_direction == FolderSyncDirection::Bisync {
+                    TargetScope::Selected(f.target_ids.clone())
+                } else if f.target_ids.is_empty() {
                     TargetScope::All
                 } else {
                     TargetScope::Selected(f.target_ids.clone())
                 },
-                include_subdirs: f.normalized_include_subdirs(),
+                filter_mode: f.effective_filter().0,
+                filter_rules: f.effective_filter().1,
+                sync_direction: f.sync_direction,
+                bisync_target_id: f.bisync_target_id.clone(),
+                pull_source_target_id: f.pull_source_target_id.clone(),
+                pull_delete_local: f.pull_delete_local,
+                include_subdirs: Vec::new(),
             })
             .collect();
         if list.is_empty() {
@@ -736,26 +765,90 @@ pub fn probe_directory(raw: &str, allow_unc_probe: bool) -> DirProbeResult {
     }
 }
 
-/// 对启用了子目录白名单的导入文件夹，额外检查已勾选子目录是否全部为空或不存在，防止根目录仅含未选文件时漏掉空目录保护。
-fn probe_folder_scope(local_dir: &str, include_subdirs: &[String]) -> DirProbeResult {
+fn exported_folder_effective_filter(f: &ExportedFolder) -> (FolderFilterMode, Vec<String>) {
+    if f.filter_mode != FolderFilterMode::All {
+        let rules = SyncFolder::normalize_rule_list(&f.filter_rules);
+        if rules.is_empty() {
+            (FolderFilterMode::All, Vec::new())
+        } else {
+            (f.filter_mode, rules)
+        }
+    } else if !f.include_subdirs.is_empty() {
+        let rules: Vec<String> = f
+            .include_subdirs
+            .iter()
+            .filter(|s| SyncFolder::is_valid_include_subdir(s))
+            .map(|s| format!("{s}/"))
+            .collect();
+        if rules.is_empty() {
+            (FolderFilterMode::All, Vec::new())
+        } else {
+            (FolderFilterMode::Include, rules)
+        }
+    } else {
+        (FolderFilterMode::All, Vec::new())
+    }
+}
+
+/// 检查启用了过滤规则的导入上传文件夹是否有效非空，避免仅存在被跳过文件时漏掉空目录保护。
+fn probe_folder_scope(
+    local_dir: &str,
+    mode: FolderFilterMode,
+    rules: &[String],
+    direction: FolderSyncDirection,
+) -> DirProbeResult {
     let base = probe_directory(local_dir, false);
-    if base.status != DirProbeStatus::NonEmpty || include_subdirs.is_empty() {
+    if direction == FolderSyncDirection::Download || base.status != DirProbeStatus::NonEmpty {
         return base;
     }
-    let root = Path::new(local_dir.trim());
-    let any_selected_non_empty = include_subdirs.iter().any(|sub| {
-        if !SyncFolder::is_valid_include_subdir(sub) {
-            return false;
+    match mode {
+        FolderFilterMode::All => base,
+        FolderFilterMode::Include => {
+            if rules.is_empty() {
+                return base;
+            }
+            let root = Path::new(local_dir.trim());
+            let any_non_empty = rules.iter().any(|rule| {
+                if let Some(dir_rel) = rule.strip_suffix('/') {
+                    let sub_path = root.join(dir_rel.replace('/', std::path::MAIN_SEPARATOR_STR));
+                    probe_directory(&sub_path.to_string_lossy(), false).status == DirProbeStatus::NonEmpty
+                } else {
+                    let file_path = root.join(rule.replace('/', std::path::MAIN_SEPARATOR_STR));
+                    file_path.is_file()
+                }
+            });
+            if any_non_empty {
+                base
+            } else {
+                DirProbeResult {
+                    status: DirProbeStatus::Empty,
+                    message: "白名单中已勾选的路径当前均为空或尚未创建".to_string(),
+                }
+            }
         }
-        let sub_path = root.join(sub);
-        probe_directory(&sub_path.to_string_lossy(), false).status == DirProbeStatus::NonEmpty
-    });
-    if any_selected_non_empty {
-        base
-    } else {
-        DirProbeResult {
-            status: DirProbeStatus::Empty,
-            message: "已勾选的子目录当前均为空或尚未创建".to_string(),
+        FolderFilterMode::Exclude => {
+            if rules.is_empty() {
+                return base;
+            }
+            let root = Path::new(local_dir.trim());
+            let any_visible = fs::read_dir(root)
+                .ok()
+                .map(|entries| {
+                    entries.flatten().any(|entry| {
+                        let name = entry.file_name().to_string_lossy().to_string();
+                        let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+                        SyncFolder::matches_filter_parts(mode, rules, &name, is_dir, false)
+                    })
+                })
+                .unwrap_or(true);
+            if any_visible {
+                base
+            } else {
+                DirProbeResult {
+                    status: DirProbeStatus::Empty,
+                    message: "该目录内现有条目均已被黑名单排除".to_string(),
+                }
+            }
         }
     }
 }
@@ -852,20 +945,64 @@ pub fn build_import_preview(
         .iter()
         .map(|f| {
             let subdir = SyncFolder::sanitize_subdir_segment(&f.remote_subdir);
-            let (scope_kind, tids, tnames, missing) = match &f.target_scope {
-                TargetScope::All => ("all".to_string(), Vec::new(), Vec::new(), Vec::new()),
-                TargetScope::Selected(ids) => {
+            let (eff_mode, eff_rules) = exported_folder_effective_filter(f);
+            let (scope_kind, tids, tnames, missing) = match f.sync_direction {
+                FolderSyncDirection::Download => {
+                    let mut ids = Vec::new();
                     let mut names = Vec::new();
                     let mut miss = Vec::new();
-                    for id in ids {
-                        if let Some(name) = pkg_target_names.get(id.as_str()) {
+                    if let Some(pid) = f.pull_source_target_id.as_deref().filter(|s| !s.is_empty()) {
+                        ids.push(pid.to_string());
+                        if let Some(name) = pkg_target_names.get(pid) {
                             names.push(name.clone());
                         } else {
-                            miss.push(id.clone());
+                            miss.push(pid.to_string());
                         }
                     }
-                    ("selected".to_string(), ids.clone(), names, miss)
+                    ("selected".to_string(), ids, names, miss)
                 }
+                FolderSyncDirection::Bisync => {
+                    let mut ids = Vec::new();
+                    let mut names = Vec::new();
+                    let mut miss = Vec::new();
+                    if let Some(bid) = f.bisync_target_id.as_deref().filter(|s| !s.is_empty()) {
+                        ids.push(bid.to_string());
+                        if let Some(name) = pkg_target_names.get(bid) {
+                            names.push(name.clone());
+                        } else {
+                            miss.push(bid.to_string());
+                        }
+                    }
+                    if let TargetScope::Selected(aux) = &f.target_scope {
+                        for id in aux {
+                            if Some(id.as_str()) == f.bisync_target_id.as_deref() {
+                                continue;
+                            }
+                            ids.push(id.clone());
+                            if let Some(name) = pkg_target_names.get(id.as_str()) {
+                                names.push(name.clone());
+                            } else {
+                                miss.push(id.clone());
+                            }
+                        }
+                    }
+                    ("selected".to_string(), ids, names, miss)
+                }
+                FolderSyncDirection::Upload => match &f.target_scope {
+                    TargetScope::All => ("all".to_string(), Vec::new(), Vec::new(), Vec::new()),
+                    TargetScope::Selected(ids) => {
+                        let mut names = Vec::new();
+                        let mut miss = Vec::new();
+                        for id in ids {
+                            if let Some(name) = pkg_target_names.get(id.as_str()) {
+                                names.push(name.clone());
+                            } else {
+                                miss.push(id.clone());
+                            }
+                        }
+                        ("selected".to_string(), ids.clone(), names, miss)
+                    }
+                },
             };
             let subdir_conflict_with = existing_subdir_map.get(&subdir.to_lowercase()).cloned();
             PreviewFolder {
@@ -878,8 +1015,14 @@ pub fn build_import_preview(
                 target_ids: tids,
                 target_names: tnames,
                 missing_target_ids: missing,
-                dir_probe: probe_folder_scope(&f.local_dir, &f.include_subdirs),
+                dir_probe: probe_folder_scope(&f.local_dir, eff_mode, &eff_rules, f.sync_direction),
                 subdir_conflict_with,
+                filter_mode: eff_mode,
+                filter_rules: eff_rules,
+                sync_direction: f.sync_direction,
+                bisync_target_id: f.bisync_target_id.clone(),
+                pull_source_target_id: f.pull_source_target_id.clone(),
+                pull_delete_local: f.pull_delete_local,
                 include_subdirs: f.include_subdirs.clone(),
             }
         })
@@ -1199,36 +1342,79 @@ pub fn build_imported_config(
             ));
         }
 
-        let mapped_target_ids = match &src.target_scope {
-            TargetScope::Selected(old_ids) => {
-                let mapped: Vec<String> = old_ids
-                    .iter()
-                    .filter_map(|old| target_id_map.get(old).cloned())
-                    .collect();
-                if mapped.is_empty() {
+        let (eff_mode, eff_rules) = exported_folder_effective_filter(src);
+        let (mapped_target_ids, mapped_bisync_target, mapped_pull_source) = match src.sync_direction {
+            FolderSyncDirection::Download => {
+                let mapped = src
+                    .pull_source_target_id
+                    .as_deref()
+                    .and_then(|old| target_id_map.get(old).cloned());
+                if mapped.is_none() {
                     return Err(format!(
-                        "文件夹「{}」指定的存储目标均未勾选导入，请先勾选对应目标或取消导入此文件夹",
+                        "单向拉取文件夹「{}」指定的来源目标未勾选导入，请先勾选对应目标或取消导入此文件夹",
                         src.name
                     ));
                 }
-                mapped
+                (Vec::new(), None, mapped)
             }
-            TargetScope::All => {
-                // 合并模式且本机已有目标时，原「全部目标」的导入文件夹仅限定到本次导入的目标，防止意外写入旧目标。
-                if req.mode == ImportMode::Merge
-                    && !current.targets.is_empty()
-                    && !imported_target_ids_new.is_empty()
-                {
-                    imported_target_ids_new.clone()
-                } else {
-                    Vec::new()
+            FolderSyncDirection::Bisync => {
+                let mapped_primary = src
+                    .bisync_target_id
+                    .as_deref()
+                    .and_then(|old| target_id_map.get(old).cloned());
+                if mapped_primary.is_none() {
+                    return Err(format!(
+                        "双向同步文件夹「{}」指定的双向主盘未勾选导入，请先勾选对应目标或取消导入此文件夹",
+                        src.name
+                    ));
                 }
+                let mapped_aux: Vec<String> = match &src.target_scope {
+                    TargetScope::Selected(old_ids) => old_ids
+                        .iter()
+                        .filter_map(|old| target_id_map.get(old).cloned())
+                        .filter(|new_id| Some(new_id.as_str()) != mapped_primary.as_deref())
+                        .collect(),
+                    TargetScope::All => Vec::new(),
+                };
+                (mapped_aux, mapped_primary, None)
+            }
+            FolderSyncDirection::Upload => {
+                let ids = match &src.target_scope {
+                    TargetScope::Selected(old_ids) => {
+                        let mapped: Vec<String> = old_ids
+                            .iter()
+                            .filter_map(|old| target_id_map.get(old).cloned())
+                            .collect();
+                        if mapped.is_empty() {
+                            return Err(format!(
+                                "文件夹「{}」指定的存储目标均未勾选导入，请先勾选对应目标或取消导入此文件夹",
+                                src.name
+                            ));
+                        }
+                        mapped
+                    }
+                    TargetScope::All => {
+                        // 合并模式且本机已有目标时，原「全部目标」的导入文件夹仅限定到本次导入的目标，防止意外写入旧目标。
+                        if req.mode == ImportMode::Merge
+                            && !current.targets.is_empty()
+                            && !imported_target_ids_new.is_empty()
+                        {
+                            imported_target_ids_new.clone()
+                        } else {
+                            Vec::new()
+                        }
+                    }
+                };
+                (ids, None, None)
             }
         };
 
         let mut enabled = src.enabled;
-        let effective_probe = probe_folder_scope(&local_dir, &src.include_subdirs);
-        if effective_probe.status == DirProbeStatus::Empty && req.pause_empty_folders {
+        let effective_probe = probe_folder_scope(&local_dir, eff_mode, &eff_rules, src.sync_direction);
+        if src.sync_direction != FolderSyncDirection::Download
+            && effective_probe.status == DirProbeStatus::Empty
+            && req.pause_empty_folders
+        {
             enabled = false;
             paused_empty_folders += 1;
         }
@@ -1241,7 +1427,13 @@ pub fn build_imported_config(
             remote_subdir: subdir,
             enabled,
             target_ids: mapped_target_ids,
-            include_subdirs: src.include_subdirs.clone(),
+            filter_mode: eff_mode,
+            filter_rules: eff_rules,
+            sync_direction: src.sync_direction,
+            bisync_target_id: mapped_bisync_target,
+            pull_source_target_id: mapped_pull_source,
+            pull_delete_local: src.pull_delete_local,
+            include_subdirs: Vec::new(),
         });
     }
 
@@ -1265,15 +1457,36 @@ pub fn build_imported_config(
         imported_preferences = true;
     }
 
-    // 5. 双向同步配置：合并保留本机设置；覆盖仅预选已映射主盘且默认关闭开关，防换机误覆盖。
+    // 5. 兼容旧版配置包中的全局双向配置：覆盖导入时转为对应文件夹的暂停态双向配置，防换机误覆盖。
     let mut bisync_preselected = false;
     if req.mode == ImportMode::Overwrite && req.import_bisync {
         if let Some(bi) = &payload.bisync {
             if let Some(old_tid) = &bi.target_id {
                 if let Some(new_tid) = target_id_map.get(old_tid) {
-                    result.bisync_target_id = Some(new_tid.clone());
-                    result.bisync_enabled = false;
-                    result.bisync_auto = false;
+                    for folder in &mut result.folders {
+                        if folder.sync_direction == FolderSyncDirection::Upload
+                            && folder.matches_target(new_tid)
+                        {
+                            let aux: Vec<String> = if folder.target_ids.is_empty() {
+                                imported_target_ids_new
+                                    .iter()
+                                    .filter(|id| *id != new_tid)
+                                    .cloned()
+                                    .collect()
+                            } else {
+                                folder
+                                    .target_ids
+                                    .iter()
+                                    .filter(|id| *id != new_tid)
+                                    .cloned()
+                                    .collect()
+                            };
+                            folder.sync_direction = FolderSyncDirection::Bisync;
+                            folder.bisync_target_id = Some(new_tid.clone());
+                            folder.target_ids = aux;
+                            folder.enabled = false;
+                        }
+                    }
                     bisync_preselected = true;
                 }
             }

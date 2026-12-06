@@ -174,6 +174,24 @@ impl CloudTarget {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum FolderFilterMode {
+    #[default]
+    All,
+    Include,
+    Exclude,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum FolderSyncDirection {
+    #[default]
+    Upload,
+    Bisync,
+    Download,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct SyncFolder {
@@ -182,8 +200,29 @@ pub struct SyncFolder {
     pub local_dir: String,
     pub remote_subdir: String,
     pub enabled: bool,
+    /// Upload 模式下：空表示全部已启用目标，非空表示仅同步指定目标；
+    /// Bisync 模式下：可选的额外单向冷备目标列表（不含双向主盘自身）；
+    /// Download 模式下：恒为空。
     pub target_ids: Vec<String>,
-    /// 仅同步指定的一级子目录白名单；为空表示同步整个本地目录。
+    /// 同步内容范围模式：全部（all）、白名单仅同步（include）、黑名单排除（exclude）。
+    #[serde(default)]
+    pub filter_mode: FolderFilterMode,
+    /// 多层相对路径规则（目录以 `/` 结尾如 `src/cache/`，文件不带 `/` 如 `config.db`）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub filter_rules: Vec<String>,
+    /// 同步方向：upload（本地→云端）、bisync（本地⇄主盘双向，可附带其他盘冷备）或 download（仅从单盘云端→本地）。
+    #[serde(default)]
+    pub sync_direction: FolderSyncDirection,
+    /// 当 sync_direction == bisync 时指定的唯一双向主盘目标 ID。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bisync_target_id: Option<String>,
+    /// 当 sync_direction == download 时指定唯一来源存储目标 ID，避免多目标互相覆盖本地目录。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull_source_target_id: Option<String>,
+    /// 单向拉取时是否严格镜像删除本地独有文件（默认 false，只拉取新增与较新文件，不删本地）。
+    #[serde(default)]
+    pub pull_delete_local: bool,
+    /// 兼容旧版配置的一级子目录白名单；normalize_config 时会自动迁移到 filter_mode + filter_rules。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub include_subdirs: Vec<String>,
 }
@@ -197,6 +236,12 @@ impl Default for SyncFolder {
             remote_subdir: String::new(),
             enabled: true,
             target_ids: Vec::new(),
+            filter_mode: FolderFilterMode::All,
+            filter_rules: Vec::new(),
+            sync_direction: FolderSyncDirection::Upload,
+            bisync_target_id: None,
+            pull_source_target_id: None,
+            pull_delete_local: false,
             include_subdirs: Vec::new(),
         }
     }
@@ -207,8 +252,27 @@ impl SyncFolder {
         Path::new(self.local_dir.trim()).is_absolute() && !self.sanitized_remote_subdir().is_empty()
     }
 
+    pub fn is_download_only(&self) -> bool {
+        self.sync_direction == FolderSyncDirection::Download
+    }
+
+    pub fn is_bisync(&self) -> bool {
+        self.sync_direction == FolderSyncDirection::Bisync
+    }
+
     pub fn matches_target(&self, target_id: &str) -> bool {
-        self.target_ids.is_empty() || self.target_ids.iter().any(|id| id == target_id)
+        match self.sync_direction {
+            FolderSyncDirection::Download => {
+                self.pull_source_target_id.as_deref() == Some(target_id)
+            }
+            FolderSyncDirection::Bisync => {
+                self.bisync_target_id.as_deref() == Some(target_id)
+                    || self.target_ids.iter().any(|id| id == target_id)
+            }
+            FolderSyncDirection::Upload => {
+                self.target_ids.is_empty() || self.target_ids.iter().any(|id| id == target_id)
+            }
+        }
     }
 
     pub fn is_valid_include_subdir(raw: &str) -> bool {
@@ -218,6 +282,32 @@ impl SyncFolder {
             && !raw.contains('/')
             && !raw.contains('\\')
             && !raw.chars().any(|c| c.is_control())
+    }
+
+    /// 规范化单条多层相对路径规则：目录规则以 `/` 结尾，文件规则无尾部 `/`。
+    pub fn normalize_filter_rule(raw: &str) -> Option<String> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control()) {
+            return None;
+        }
+        let slash_norm = trimmed.replace('\\', "/");
+        let is_dir = slash_norm.ends_with('/');
+        let body = slash_norm.trim_matches('/');
+        if body.is_empty() {
+            return None;
+        }
+        let mut segs = Vec::new();
+        for seg in body.split('/') {
+            if seg.is_empty() || seg == "." || seg == ".." {
+                return None;
+            }
+            segs.push(seg);
+        }
+        let mut out = segs.join("/");
+        if is_dir {
+            out.push('/');
+        }
+        Some(out)
     }
 
     pub fn normalized_include_subdirs(&self) -> Vec<String> {
@@ -237,6 +327,107 @@ impl SyncFolder {
             }
         }
         out
+    }
+
+    pub fn normalize_rule_list(rules: &[String]) -> Vec<String> {
+        let mut seen = BTreeSet::new();
+        let mut out = Vec::new();
+        for raw in rules {
+            let Some(clean) = Self::normalize_filter_rule(raw) else {
+                continue;
+            };
+            let dedup_key = if cfg!(windows) {
+                clean.to_lowercase()
+            } else {
+                clean.clone()
+            };
+            if seen.insert(dedup_key) {
+                out.push(clean);
+            }
+        }
+        out
+    }
+
+    /// 返回当前生效的过滤模式与规范化规则（自动兼容尚未迁移的旧版 include_subdirs）。
+    pub fn effective_filter(&self) -> (FolderFilterMode, Vec<String>) {
+        if self.filter_mode != FolderFilterMode::All {
+            let rules = Self::normalize_rule_list(&self.filter_rules);
+            if rules.is_empty() {
+                (FolderFilterMode::All, Vec::new())
+            } else {
+                (self.filter_mode, rules)
+            }
+        } else if !self.include_subdirs.is_empty() {
+            let rules: Vec<String> = self
+                .normalized_include_subdirs()
+                .into_iter()
+                .map(|sub| format!("{sub}/"))
+                .collect();
+            if rules.is_empty() {
+                (FolderFilterMode::All, Vec::new())
+            } else {
+                (FolderFilterMode::Include, rules)
+            }
+        } else {
+            (FolderFilterMode::All, Vec::new())
+        }
+    }
+
+    /// 统一的相对路径匹配逻辑，供文件监听与增量过滤共同复用。
+    pub fn matches_filter_parts(
+        mode: FolderFilterMode,
+        rules: &[String],
+        relative: &str,
+        path_is_dir: bool,
+        is_remove_or_rename: bool,
+    ) -> bool {
+        if mode == FolderFilterMode::All || rules.is_empty() {
+            return true;
+        }
+        let clean = relative.replace('\\', "/");
+        let rel = clean.trim_matches('/');
+        if rel.is_empty() {
+            // 启用任何过滤规则时忽略根目录自身的伴随修改事件，避免排除目录变动误唤醒同步。
+            return false;
+        }
+        let rel_cmp = if cfg!(windows) {
+            rel.to_lowercase()
+        } else {
+            rel.to_string()
+        };
+
+        let hits_rule = |rule: &str, require_dir_for_exact_dir: bool| -> bool {
+            let rule_cmp = if cfg!(windows) {
+                rule.to_lowercase()
+            } else {
+                rule.to_string()
+            };
+            if let Some(dir_prefix) = rule_cmp.strip_suffix('/') {
+                if rel_cmp == dir_prefix {
+                    !require_dir_for_exact_dir || path_is_dir || is_remove_or_rename
+                } else {
+                    rel_cmp.starts_with(&rule_cmp)
+                }
+            } else {
+                rel_cmp == rule_cmp
+            }
+        };
+
+        match mode {
+            FolderFilterMode::All => true,
+            FolderFilterMode::Include => rules.iter().any(|r| hits_rule(r, true)),
+            FolderFilterMode::Exclude => !rules.iter().any(|r| hits_rule(r, false)),
+        }
+    }
+
+    pub fn matches_relative_path(
+        &self,
+        relative: &str,
+        path_is_dir: bool,
+        is_remove_or_rename: bool,
+    ) -> bool {
+        let (mode, rules) = self.effective_filter();
+        Self::matches_filter_parts(mode, &rules, relative, path_is_dir, is_remove_or_rename)
     }
 
     pub fn sanitize_subdir_segment(raw: &str) -> String {
@@ -491,16 +682,52 @@ pub fn normalize_config(mut normalized: AppConfig) -> AppConfig {
         t.transfers = t.clamped_transfers();
         t.checkers = t.clamped_checkers();
     }
-    if let Some(ref bid) = normalized.bisync_target_id {
-        if !normalized.targets.iter().any(|t| &t.id == bid) {
-            normalized.bisync_target_id = None;
-            normalized.bisync_enabled = false;
-        }
-    } else {
-        normalized.bisync_enabled = false;
-    }
-
     let target_ids: BTreeSet<_> = normalized.targets.iter().map(|target| target.id.as_str()).collect();
+    let all_target_ids: Vec<String> = normalized.targets.iter().map(|t| t.id.clone()).collect();
+    // 平滑迁移旧版全局主盘双向配置到文件夹级三合一同步方向。
+    let legacy_bisync_tid = if normalized.bisync_enabled {
+        normalized
+            .bisync_target_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty() && target_ids.contains(*id))
+            .map(str::to_string)
+    } else {
+        None
+    };
+    let already_has_folder_bisync = normalized.folders.iter().any(|f| f.is_bisync());
+    if let Some(ref bid) = legacy_bisync_tid {
+        if !already_has_folder_bisync {
+            for folder in &mut normalized.folders {
+                if folder.sync_direction == FolderSyncDirection::Upload
+                    && (folder.target_ids.is_empty()
+                        || folder.target_ids.iter().any(|id| id.trim() == bid))
+                {
+                    let aux_targets: Vec<String> = if folder.target_ids.is_empty() {
+                        all_target_ids
+                            .iter()
+                            .filter(|id| *id != bid)
+                            .cloned()
+                            .collect()
+                    } else {
+                        folder
+                            .target_ids
+                            .iter()
+                            .map(|id| id.trim().to_string())
+                            .filter(|id| id != bid && target_ids.contains(id.as_str()))
+                            .collect()
+                    };
+                    folder.sync_direction = FolderSyncDirection::Bisync;
+                    folder.bisync_target_id = Some(bid.clone());
+                    folder.target_ids = aux_targets;
+                }
+            }
+        }
+    }
+    normalized.bisync_enabled = false;
+    normalized.bisync_target_id = None;
+    normalized.bisync_auto = false;
+
     let mut folder_ids = BTreeSet::new();
     for folder in &mut normalized.folders {
         folder.id = folder.id.trim().chars().filter(|ch| ch.is_ascii_alphanumeric() || *ch == '-' || *ch == '_').collect();
@@ -533,17 +760,65 @@ pub fn normalize_config(mut normalized: AppConfig) -> AppConfig {
                 folder.id.clone()
             };
         }
-        let restricted = !folder.target_ids.is_empty();
-        let mut seen_targets = BTreeSet::new();
-        folder.target_ids.retain_mut(|id| {
-            *id = id.trim().to_string();
-            target_ids.contains(id.as_str()) && seen_targets.insert(id.clone())
-        });
-        if restricted && folder.target_ids.is_empty() {
-            // 指定目标全部失效时暂停，避免意外改成向所有目标写入。
-            folder.enabled = false;
+        match folder.sync_direction {
+            FolderSyncDirection::Download => {
+                folder.target_ids.clear();
+                folder.bisync_target_id = None;
+                let valid_source = folder
+                    .pull_source_target_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty() && target_ids.contains(*id))
+                    .map(str::to_string);
+                folder.pull_source_target_id = valid_source;
+                if folder.pull_source_target_id.is_none() {
+                    // 单向拉取来源失效时暂停，避免无来源触发或误向其他盘写入。
+                    folder.enabled = false;
+                }
+            }
+            FolderSyncDirection::Bisync => {
+                folder.pull_source_target_id = None;
+                folder.pull_delete_local = false;
+                let valid_primary = folder
+                    .bisync_target_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty() && target_ids.contains(*id))
+                    .map(str::to_string);
+                folder.bisync_target_id = valid_primary.clone();
+                let mut seen_aux = BTreeSet::new();
+                folder.target_ids.retain_mut(|id| {
+                    *id = id.trim().to_string();
+                    Some(id.as_str()) != valid_primary.as_deref()
+                        && target_ids.contains(id.as_str())
+                        && seen_aux.insert(id.clone())
+                });
+                if folder.bisync_target_id.is_none() {
+                    // 双向主盘失效时暂停，防止误回退成向其他盘覆盖写入。
+                    folder.enabled = false;
+                }
+            }
+            FolderSyncDirection::Upload => {
+                folder.bisync_target_id = None;
+                folder.pull_source_target_id = None;
+                folder.pull_delete_local = false;
+                let restricted = !folder.target_ids.is_empty();
+                let mut seen_targets = BTreeSet::new();
+                folder.target_ids.retain_mut(|id| {
+                    *id = id.trim().to_string();
+                    target_ids.contains(id.as_str()) && seen_targets.insert(id.clone())
+                });
+                if restricted && folder.target_ids.is_empty() {
+                    // 指定目标全部失效时暂停，避免意外改成向所有目标写入。
+                    folder.enabled = false;
+                }
+            }
         }
-        folder.include_subdirs = folder.normalized_include_subdirs();
+        // 自动把旧版一级白名单平滑迁移到统一的 filter_mode + filter_rules。
+        let (eff_mode, eff_rules) = folder.effective_filter();
+        folder.filter_mode = eff_mode;
+        folder.filter_rules = eff_rules;
+        folder.include_subdirs.clear();
     }
 
     // 优先保留已填写的子目录，再为留空或重名的目录分配唯一名称。

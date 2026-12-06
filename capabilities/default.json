@@ -2,7 +2,7 @@
   "$schema": "gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Default capabilities for RcloneFlash",
-  "windows": ["main"],
+  "windows": ["main", "guide"],
   "permissions": [
     "core:default",
     "dialog:allow-open",

@@ -1,6 +1,8 @@
 pub mod backup;
+pub mod cli;
 pub mod config;
 pub mod dpapi;
+pub mod ipc;
 pub mod rcd;
 pub mod rclone;
 pub mod single_instance;
@@ -38,6 +40,7 @@ use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewUrl, WebviewWin
 use tokio::sync::{mpsc, Mutex as AsyncMutex};
 
 pub const MAIN_WINDOW_LABEL: &str = "main";
+pub const GUIDE_WINDOW_LABEL: &str = "guide";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct InitialStatePayload {
@@ -85,9 +88,31 @@ struct ImportSession {
     payload: BackupPayload,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct LocalDirEntry {
+    pub name: String,
+    pub rel_path: String,
+    pub is_dir: bool,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CliEntryInfo {
+    pub exe_path: String,
+    pub help_cmd: String,
+    pub ai_prompt: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ConfigUpdatedPayload {
+    pub config: AppConfig,
+    pub is_ready: bool,
+}
+
 struct AppState {
     coord: Arc<SyncCoordinator>,
     oauth_job_ctrl: Arc<ActiveJobControl>,
+    ipc_guard: std::sync::Mutex<Option<crate::ipc::IpcServerGuard>>,
     quitting: AtomicBool,
     rebuilding: AtomicBool,
     keep_in_tray: AtomicBool,
@@ -176,9 +201,99 @@ fn ensure_main_window(app: &AppHandle, focus: bool) {
     state.rebuilding.store(false, Ordering::SeqCst);
 }
 
+fn ensure_guide_window(app: &AppHandle) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window(GUIDE_WINDOW_LABEL) {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+        return Ok(());
+    }
+
+    let state = app.state::<AppState>();
+    let low_memory = state.low_memory.load(Ordering::SeqCst);
+    let wv_dir = state.coord.data_dir.join(if low_memory {
+        "webview2-low"
+    } else {
+        "webview2"
+    });
+    let _ = std::fs::create_dir_all(&wv_dir);
+
+    let mut builder = WebviewWindowBuilder::new(
+        app,
+        GUIDE_WINDOW_LABEL,
+        WebviewUrl::App("index.html?mode=guide".into()),
+    )
+    .title("RcloneFlash 使用指南（对照小窗）")
+    .inner_size(520.0, 720.0)
+    .min_inner_size(400.0, 480.0)
+    .center()
+    .visible(true)
+    .additional_browser_args(&build_webview_browser_args(low_memory))
+    .data_directory(wv_dir);
+
+    if let Some(icon) = load_tauri_window_icon() {
+        builder = builder
+            .icon(icon)
+            .map_err(|e| format!("设置指南窗口图标失败: {e}"))?;
+    }
+
+    let win = builder
+        .build()
+        .map_err(|e| format!("无法打开独立指南窗口: {e}"))?;
+    apply_sharp_win32_window_icons(&win);
+    let _ = win.set_focus();
+
+    #[cfg(windows)]
+    {
+        let _ = win.with_webview(move |wv| {
+            if low_memory {
+                use webview2_com::Microsoft::Web::WebView2::Win32::{
+                    ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL,
+                };
+                use windows_core::Interface;
+                unsafe {
+                    if let Ok(core) = wv.controller().CoreWebView2() {
+                        if let Ok(wv19) = core.cast::<ICoreWebView2_19>() {
+                            let _ = wv19.SetMemoryUsageTargetLevel(
+                                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL(1),
+                            );
+                        }
+                    }
+                }
+            }
+        });
+    }
+    Ok(())
+}
+
+/// 仅允许打开受信 HTTPS 文档与项目链接，避免前端误触发本机路径或非预期协议。
+pub fn validate_allowed_external_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if !trimmed.starts_with("https://") || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("仅支持打开安全的 https:// 链接".to_string());
+    }
+    let after = &trimmed["https://".len()..];
+    let host = after
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let allowed = matches!(
+        host.as_str(),
+        "rclone.org" | "www.rclone.org" | "helloworldgithub114.github.io" | "github.com"
+    );
+    if !allowed {
+        return Err("该链接不在允许打开的文档域名范围内".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
 fn trigger_quit(app: &AppHandle) {
     let state = app.state::<AppState>();
     state.quitting.store(true, Ordering::SeqCst);
+    if let Ok(mut guard) = state.ipc_guard.lock() {
+        *guard = None;
+    }
     state.oauth_job_ctrl.cancel_blocking();
     state.coord.shutdown();
     app.exit(0);
@@ -224,6 +339,7 @@ async fn save_settings(
         .low_memory
         .store(saved_cfg.webview_low_memory, Ordering::SeqCst);
     set_tray_visible(&app, saved_cfg.minimize_to_tray);
+    let _ = app.emit("theme-changed", saved_cfg.theme.clone());
 
     let rp = saved_cfg.rclone_path.clone();
     let rclone_info = tokio::task::spawn_blocking(move || probe_rclone_info(&rp))
@@ -254,6 +370,9 @@ async fn probe_rclone(custom_path: String) -> Result<RcloneBinaryInfo, String> {
 #[tauri::command]
 async fn rebuild_webview_window(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     state.rebuilding.store(true, Ordering::SeqCst);
+    if let Some(gw) = app.get_webview_window(GUIDE_WINDOW_LABEL) {
+        let _ = gw.destroy();
+    }
     if let Some(win) = app.get_webview_window(MAIN_WINDOW_LABEL) {
         let _ = win.destroy();
     }
@@ -279,6 +398,30 @@ async fn rebuild_webview_window(app: AppHandle, state: State<'_, AppState>) -> R
 #[tauri::command]
 fn open_local_folder(path: String) -> Result<(), String> {
     open_folder_in_explorer(&path)
+}
+
+#[tauri::command]
+async fn open_guide_window(app: AppHandle) -> Result<(), String> {
+    ensure_guide_window(&app)
+}
+
+#[tauri::command]
+async fn set_guide_always_on_top(app: AppHandle, enabled: bool) -> Result<bool, String> {
+    let win = app
+        .get_webview_window(GUIDE_WINDOW_LABEL)
+        .ok_or_else(|| "指南小窗尚未打开".to_string())?;
+    win.set_always_on_top(enabled)
+        .map_err(|e| format!("设置窗口置顶失败: {e}"))?;
+    Ok(enabled)
+}
+
+#[tauri::command]
+fn open_external_url(app: AppHandle, url: String) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let safe_url = validate_allowed_external_url(&url)?;
+    app.opener()
+        .open_url(safe_url, None::<&str>)
+        .map_err(|e| format!("无法在浏览器打开链接: {e}"))
 }
 
 #[tauri::command]
@@ -578,6 +721,102 @@ fn list_local_subdirs(path: String) -> Result<Vec<String>, String> {
     Ok(names)
 }
 
+const MAX_DIR_BROWSER_ENTRIES: usize = 2000;
+
+/// 按层懒加载列出本地目录内子目录与文件，供白名单/黑名单浏览页使用。
+#[tauri::command]
+fn list_local_dir_entries(path: String, rel_dir: Option<String>) -> Result<Vec<LocalDirEntry>, String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let root = std::path::Path::new(trimmed);
+    if !root.is_absolute() {
+        return Err("请先填写本地文件夹的绝对路径".to_string());
+    }
+    if !root.is_dir() {
+        return Err("当前本地目录不存在或无法访问".to_string());
+    }
+
+    let clean_rel = match rel_dir.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => {
+            let norm = crate::config::SyncFolder::normalize_filter_rule(&format!(
+                "{}/",
+                raw.trim_end_matches(['/', '\\'])
+            ))
+            .ok_or_else(|| "子目录相对路径无效".to_string())?;
+            norm.trim_end_matches('/').to_string()
+        }
+        None => String::new(),
+    };
+
+    let target_dir = if clean_rel.is_empty() {
+        root.to_path_buf()
+    } else {
+        root.join(clean_rel.replace('/', std::path::MAIN_SEPARATOR_STR))
+    };
+    if !target_dir.is_dir() {
+        return Err("所选子目录不存在或无法访问".to_string());
+    }
+
+    let entries = std::fs::read_dir(&target_dir).map_err(|e| format!("读取本地目录失败: {e}"))?;
+    let mut list = Vec::new();
+    for entry in entries.flatten() {
+        if list.len() >= MAX_DIR_BROWSER_ENTRIES {
+            break;
+        }
+        let Some(name_str) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        if !crate::config::SyncFolder::is_valid_include_subdir(&name_str) {
+            continue;
+        }
+        let meta = entry.metadata().ok();
+        let is_dir = entry
+            .file_type()
+            .map(|ft| ft.is_dir() || (ft.is_symlink() && entry.path().is_dir()))
+            .unwrap_or_else(|_| meta.as_ref().is_some_and(|m| m.is_dir()));
+        let size = if is_dir {
+            0
+        } else {
+            meta.map(|m| m.len()).unwrap_or(0)
+        };
+        let rel_path = if clean_rel.is_empty() {
+            name_str.clone()
+        } else {
+            format!("{clean_rel}/{name_str}")
+        };
+        list.push(LocalDirEntry {
+            name: name_str,
+            rel_path,
+            is_dir,
+            size,
+        });
+    }
+    list.sort_by(|a, b| {
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    Ok(list)
+}
+
+#[tauri::command]
+fn get_cli_entry_info() -> Result<CliEntryInfo, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("无法获取当前程序路径: {e}"))?;
+    let exe_path = exe.to_string_lossy().to_string();
+    let help_cmd = format!("\"{exe_path}\" cli --help");
+    let ai_prompt = format!(
+        "RcloneFlash 命令行入口：\"{exe_path}\" cli\n请先运行 {help_cmd} 了解可用命令，再按我接下来的需求操作。"
+    );
+    Ok(CliEntryInfo {
+        exe_path,
+        help_cmd,
+        ai_prompt,
+    })
+}
+
 #[tauri::command]
 async fn apply_config_import(
     app: AppHandle,
@@ -616,6 +855,7 @@ async fn apply_config_import(
         .low_memory
         .store(saved_cfg.webview_low_memory, Ordering::SeqCst);
     set_tray_visible(&app, saved_cfg.minimize_to_tray);
+    let _ = app.emit("theme-changed", saved_cfg.theme.clone());
 
     let rp = saved_cfg.rclone_path.clone();
     let rclone_info = tokio::task::spawn_blocking(move || probe_rclone_info(&rp))
@@ -667,6 +907,7 @@ pub fn run() {
         .manage(AppState {
             coord: coord.clone(),
             oauth_job_ctrl: Arc::new(ActiveJobControl::default()),
+            ipc_guard: std::sync::Mutex::new(None),
             quitting: AtomicBool::new(false),
             rebuilding: AtomicBool::new(false),
             keep_in_tray: AtomicBool::new(initial_cfg.minimize_to_tray),
@@ -683,6 +924,9 @@ pub fn run() {
             probe_rclone,
             rebuild_webview_window,
             open_local_folder,
+            open_guide_window,
+            set_guide_always_on_top,
+            open_external_url,
             list_providers,
             test_connection,
             authorize_provider,
@@ -710,6 +954,8 @@ pub fn run() {
             cancel_import_session,
             probe_local_dir,
             list_local_subdirs,
+            list_local_dir_entries,
+            get_cli_entry_info,
             apply_config_import,
         ])
         .setup(move |app| {
@@ -806,6 +1052,31 @@ pub fn run() {
                 }
             });
 
+            let ipc_coord = coord.clone();
+            let ipc_handle = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                let emit_handle = ipc_handle.clone();
+                if let Ok(guard) = crate::ipc::start_ipc_server(ipc_coord, move |updated_cfg| {
+                    let st = emit_handle.state::<AppState>();
+                    st.keep_in_tray
+                        .store(updated_cfg.minimize_to_tray, Ordering::SeqCst);
+                    st.low_memory
+                        .store(updated_cfg.webview_low_memory, Ordering::SeqCst);
+                    set_tray_visible(&emit_handle, updated_cfg.minimize_to_tray);
+                    let payload = ConfigUpdatedPayload {
+                        is_ready: updated_cfg.is_ready(),
+                        config: updated_cfg,
+                    };
+                    let _ = emit_handle.emit("config-updated", payload);
+                })
+                .await
+                {
+                    if let Ok(mut slot) = ipc_handle.state::<AppState>().ipc_guard.lock() {
+                        *slot = Some(guard);
+                    }
+                }
+            });
+
             coord.trigger_launch_sync_if_needed();
 
             if !start_in_tray {
@@ -827,6 +1098,9 @@ pub fn run() {
             if let Ok(mut guard) = state.import_session.try_lock() {
                 *guard = None;
             }
+            if let Some(gw) = app_handle.get_webview_window(GUIDE_WINDOW_LABEL) {
+                let _ = gw.destroy();
+            }
             let keep_in_tray = state.keep_in_tray.load(Ordering::SeqCst);
             if keep_in_tray {
                 set_tray_visible(app_handle, true);
@@ -844,10 +1118,29 @@ pub fn run() {
                 api.prevent_exit();
             } else if !quitting {
                 state.quitting.store(true, Ordering::SeqCst);
+                if let Ok(mut guard) = state.ipc_guard.lock() {
+                    *guard = None;
+                }
                 state.oauth_job_ctrl.cancel_blocking();
                 state.coord.shutdown();
             }
         }
         _ => {}
     });
+}
+
+#[cfg(test)]
+mod lib_tests {
+    use super::validate_allowed_external_url;
+
+    #[test]
+    fn external_url_allowlist_blocks_unsafe_schemes_and_hosts() {
+        assert!(validate_allowed_external_url("https://rclone.org/onedrive/").is_ok());
+        assert!(validate_allowed_external_url("https://helloworldgithub114.github.io/RcloneFlash/guide/").is_ok());
+        assert!(validate_allowed_external_url("https://github.com/HelloWorldGitHub114/RcloneFlash").is_ok());
+        assert!(validate_allowed_external_url("http://rclone.org/onedrive/").is_err());
+        assert!(validate_allowed_external_url("file:///C:/Windows/System32/cmd.exe").is_err());
+        assert!(validate_allowed_external_url("https://evil.example.com/rclone.org").is_err());
+        assert!(validate_allowed_external_url("https://rclone.org/onedrive/\nmalicious").is_err());
+    }
 }

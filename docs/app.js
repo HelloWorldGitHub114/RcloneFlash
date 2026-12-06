@@ -274,7 +274,7 @@
         gpuDesc: "让界面滚动更顺滑，在设置里可以一键关闭进一步省内存",
         pill: "当前：打开窗口正常使用",
         isTray: false,
-        title: "借用系统自带组件，安装包瘦身到 4.6 MB",
+        title: "借用系统自带组件，单文件主程序仅 4.9 MB",
         desc: "打开窗口设置网盘或翻看云盘文件时，软件直接调用 Windows 自带的界面组件运行，不像常见桌面软件那样动辄捆绑上百 MB 的内置浏览器。",
         code: "技术参数：staticVCRuntime + WebView2LoaderStatic · 0 外挂 DLL",
       },
@@ -300,8 +300,8 @@
         gpuDesc: "随窗口关闭一并退出，后台挂机期间不吃界面内存",
         pill: "当前：缩进托盘挂机（界面进程 0 个）",
         isTray: true,
-        title: "关窗直接销毁界面，后台只留一个极轻小程序",
-        desc: "开启托盘挂后台并关闭窗口后，程序会彻底释放整个界面而不是偷偷藏起来，后台只留一个极轻的小核心盯着文件改动，双击托盘图标时再瞬间恢复窗口。",
+        title: "关窗直接销毁界面，后台只留原生主程序",
+        desc: "开启托盘后台运行并关闭窗口后，程序会彻底销毁界面窗口而不是隐藏在后台，只保留原生主程序负责监听文件改动和定时同步，双击托盘图标时再重新拉起窗口。",
         code: "技术参数：WindowEvent::CloseRequested → destroy WebviewWindow（仅留 Rust 主进程）",
       },
     };
@@ -456,6 +456,12 @@
         hist: '<div class="file-chip hist">↳ 被替换的旧版也进回收站</div>',
         note: "家里电脑和公司电脑两边都能改、自动合并同步，不用怕覆盖丢内容，还能顺手把最新结果再备一份到其他网盘。",
       },
+      pull: {
+        arrow: "←",
+        files: '<div class="file-chip add">↓ 从云端拉取新增与更新文件</div><div class="file-chip mod">✓ 本地独有文件默认保留</div><div class="file-chip empty">不反向修改云端任何文件</div>',
+        hist: '<div class="file-chip empty">仅单源拉取 · 可选严格镜像</div>',
+        note: "适合把共享资料或另一台电脑传好的素材单向同步回本机：默认只增改不删本地文件，需要严格与云端一致时也可手动勾选同步删除本地多余文件。",
+      },
     };
     document.querySelectorAll(".mode-pill").forEach((pill) => {
       pill.addEventListener("click", () => {
@@ -529,7 +535,7 @@
         $("dl-portable").href = portable.browser_download_url;
         $("dl-portable-bottom").href = portable.browser_download_url;
         if (portable.size) {
-          const text = `新手直接点这个 · ${fmtMB(portable.size)}`;
+          const text = `含 rclone · 推荐 · ${fmtMB(portable.size)}`;
           $("dl-portable-meta").textContent = text;
           $("dl-portable-bottom-meta").textContent = text;
         }

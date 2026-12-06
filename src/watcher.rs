@@ -1,3 +1,4 @@
+use crate::config::{FolderFilterMode, SyncFolder};
 use notify::{
     event::ModifyKind, Config as NotifyConfig, Event, EventKind, RecommendedWatcher, RecursiveMode,
     Watcher,
@@ -47,42 +48,24 @@ pub struct WatchedFolder {
     pub id: String,
     pub name: String,
     pub local_dir: String,
-    /// 仅监听并触发指定一级子目录内的变更；为空表示监听整个目录。
-    pub include_subdirs: Vec<String>,
+    pub filter_mode: FolderFilterMode,
+    pub filter_rules: Vec<String>,
 }
 
-fn matches_include_subdirs(
-    include_subdirs: &[String],
+fn matches_watched_filter(
+    folder: &WatchedFolder,
     relative: &Path,
     path_is_dir: bool,
     is_remove_or_rename: bool,
 ) -> bool {
-    if include_subdirs.is_empty() {
-        return true;
-    }
-    let mut comps = relative.components().filter_map(|c| match c {
-        std::path::Component::Normal(os) => Some(os.to_string_lossy()),
-        _ => None,
-    });
-    let Some(first) = comps.next() else {
-        // 启用子目录白名单时，忽略根目录自身的伴随修改事件，防止排除目录变动误唤醒同步。
-        return false;
-    };
-    let first_matches = include_subdirs.iter().any(|allowed| {
-        if cfg!(windows) {
-            allowed.to_lowercase() == first.to_lowercase()
-        } else {
-            allowed == first.as_ref()
-        }
-    });
-    if !first_matches {
-        return false;
-    }
-    if comps.next().is_some() {
-        true
-    } else {
-        path_is_dir || is_remove_or_rename
-    }
+    let rel_str = relative.to_string_lossy();
+    SyncFolder::matches_filter_parts(
+        folder.filter_mode,
+        &folder.filter_rules,
+        &rel_str,
+        path_is_dir,
+        is_remove_or_rename,
+    )
 }
 
 enum WatcherCmd {
@@ -445,8 +428,8 @@ async fn run_coordinator<F>(
                                 path.strip_prefix(root).ok().map(|relative| (root.components().count(), folder, relative))
                             }).max_by_key(|(depth, _, _)| *depth);
                             let Some((_, folder, relative)) = owner else { continue };
-                            if !matches_include_subdirs(
-                                &folder.include_subdirs,
+                            if !matches_watched_filter(
+                                folder,
                                 relative,
                                 path.is_dir(),
                                 force_full_event,

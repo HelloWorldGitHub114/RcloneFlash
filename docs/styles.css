@@ -67,6 +67,15 @@ body {
   transition: background 0.3s ease, color 0.3s ease;
 }
 
+::selection {
+  background: rgba(124, 110, 255, 0.28);
+  color: var(--text);
+}
+:focus-visible {
+  outline: 2px solid var(--accent-2);
+  outline-offset: 2px;
+}
+
 a { color: var(--accent-2); text-decoration: none; }
 a:hover { text-decoration: underline; }
 .mono, code, pre { font-family: Consolas, "Cascadia Code", "JetBrains Mono", ui-monospace, monospace; }
@@ -100,7 +109,6 @@ p code, summary code, .cap-node code {
   width: 0%;
   z-index: 120;
   background: linear-gradient(90deg, var(--accent), var(--accent-2), var(--ok));
-  box-shadow: 0 0 12px var(--accent);
 }
 
 .grain-overlay {
@@ -331,10 +339,10 @@ html[data-theme="light"] .aurora-2 { opacity: 0.4; }
 
 .hero-headline {
   margin: 26px auto 0;
-  font-size: clamp(40px, 6.6vw, 76px);
+  font-size: clamp(32px, 5.2vw, 64px);
   font-weight: 900;
-  line-height: 1.09;
-  letter-spacing: -0.04em;
+  line-height: 1.13;
+  letter-spacing: -0.03em;
 }
 
 .line-reveal {
@@ -723,7 +731,7 @@ html[data-theme="light"] .cipher-output { color: var(--accent); }
   border-radius: 99px;
   cursor: pointer;
 }
-.seg-btn.active { background: var(--accent); color: #fff; }
+.seg-btn.active { background: #5a4ae0; color: #fff; }
 
 .stage-screen { background: var(--bg); }
 .stage-img { display: none; width: 100%; height: auto; }
@@ -852,11 +860,12 @@ html[data-theme="light"] .cipher-output { color: var(--accent); }
   border: 1px solid var(--border);
   transition: opacity 0.35s ease, transform 0.35s ease, border-color 0.25s ease;
 }
-.lc-proc.core { border-left: 3px solid var(--ok); }
-.lc-proc.wv { border-left: 3px solid var(--accent); }
+.lc-proc.core { border-color: rgba(52, 211, 153, 0.35); background: rgba(52, 211, 153, 0.05); }
+.lc-proc.wv { border-color: rgba(124, 110, 255, 0.38); background: rgba(124, 110, 255, 0.06); }
 .lc-proc.is-off {
   opacity: 0.42;
-  border-left-color: var(--text-muted);
+  border-color: var(--border);
+  background: var(--surface-soft);
 }
 .lc-proc.is-off strong { text-decoration: line-through; }
 
@@ -1025,7 +1034,7 @@ html[data-theme="light"] .cipher-output { color: var(--accent); }
 }
 .route-chip { cursor: pointer; transition: border-color 0.2s, box-shadow 0.2s; }
 .route-chip strong, .route-target strong { font-size: 13px; }
-.route-chip .mono, .route-target .mono { font-size: 11px; color: var(--text-muted); word-break: break-all; }
+.route-chip .mono, .route-target .mono { font-size: 12px; color: var(--text-muted); word-break: break-all; }
 .route-chip.active {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px rgba(124, 110, 255, 0.16);
@@ -1033,9 +1042,9 @@ html[data-theme="light"] .cipher-output { color: var(--accent); }
 
 .rt-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .rt-badge {
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 700;
-  padding: 1px 6px;
+  padding: 2px 7px;
   border-radius: 6px;
   background: var(--surface-soft);
   color: var(--text-muted);
@@ -1146,10 +1155,10 @@ html[data-theme="light"] .cipher-output { color: var(--accent); }
   background: rgba(124, 110, 255, 0.11);
 }
 .cap-explain {
-  padding: 11px 13px;
+  padding: 11px 14px;
   border-radius: 12px;
-  background: var(--surface-soft);
-  border-left: 3px solid var(--ok);
+  background: rgba(52, 211, 153, 0.06);
+  border: 1px solid rgba(52, 211, 153, 0.28);
   font-size: 12.5px;
   color: var(--text-sub);
   line-height: 1.6;
@@ -1282,8 +1291,8 @@ html[data-theme="light"] .cipher-output { color: var(--accent); }
   flex-direction: column;
   gap: 16px;
 }
-.vault-card.good { border-top: 2px solid var(--ok); }
-.vault-card.boundary { border-top: 2px solid var(--warn); }
+.vault-card.good { border-color: rgba(52, 211, 153, 0.32); }
+.vault-card.boundary { border-color: rgba(251, 191, 36, 0.32); }
 
 .vault-top {
   display: flex;
@@ -1406,6 +1415,7 @@ html[data-theme="light"] .layer-item.active {
 html[data-theme="light"] .boundary-item:hover {
   background: rgba(180, 83, 9, 0.06);
 }
+.boundary-item h3,
 .boundary-item h4 { margin: 0 0 3px; font-size: 14.5px; font-weight: 700; }
 .boundary-item p { margin: 0; font-size: 13px; color: var(--text-sub); line-height: 1.6; }
 
@@ -1414,6 +1424,7 @@ html[data-theme="light"] .boundary-item:hover {
   border-radius: 20px;
   background: var(--glass);
   border: 1px solid var(--border);
+  padding: 8px;
   overflow-x: auto;
 }
 .compare-table {
@@ -1463,8 +1474,14 @@ html[data-theme="light"] .boundary-item:hover {
   padding: 3px 9px;
   border-radius: 8px;
 }
+.step-pill-card h3,
 .step-pill-card h4 { margin: 12px 0 6px; font-size: 16px; }
 .step-pill-card p { margin: 0; font-size: 13.5px; color: var(--text-sub); }
+.guide-entry-row {
+  margin-top: 20px;
+  display: flex;
+  justify-content: center;
+}
 
 .faq-block {
   margin-top: 44px;

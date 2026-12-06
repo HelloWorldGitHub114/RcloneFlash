@@ -1,4 +1,4 @@
-use crate::config::{AppConfig, CloudTarget, SyncFolder, SyncRecord};
+use crate::config::{AppConfig, CloudTarget, FolderFilterMode, SyncFolder, SyncRecord};
 use chrono::{Local, NaiveDateTime};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -1421,7 +1421,7 @@ where
         );
     }
 
-    if !Path::new(folder.local_dir.trim()).is_dir() {
+    if !folder.is_download_only() && !Path::new(folder.local_dir.trim()).is_dir() {
         return make_error_record(
             id,
             timestamp,
@@ -1470,7 +1470,9 @@ where
         phase: "preparing".to_string(),
         target_name: target_name.clone(),
         trigger: trigger.to_string(),
-        current_file: if is_targeted_files {
+        current_file: if folder.is_download_only() {
+            format!("正在从 [{}] 拉取文件差异...", target.name)
+        } else if is_targeted_files {
             format!("正在精准同步变动文件到 [{}]...", target.name)
         } else {
             format!("正在连接 [{}] 并对比文件差异...", target.name)
@@ -1485,11 +1487,11 @@ where
         speed: 0.0,
         eta: None,
         percent: 0.0,
-        is_restore: false,
+        is_restore: folder.is_download_only(),
     });
 
     // 本地盘仅用毫秒级原生建目录；远端盘跳过预建 mkdir 直接开跑，仅在真正缺少父目录时自动补建重试。
-    if target.protocol.trim() == "local" {
+    if !folder.is_download_only() && target.protocol.trim() == "local" {
         let clean = target.sanitized_remote_dir();
         if let Err(e) = std::fs::create_dir_all(&clean) {
             return make_error_record(
@@ -1505,14 +1507,90 @@ where
         }
     }
 
-    let include_subdirs = folder.normalized_include_subdirs();
+    let (filter_mode, filter_rules) = folder.effective_filter();
+
+    // 单向拉取（云端 → 本地）：仅读取云端同步区并写入本地，绝不反向修改云端。
+    if folder.is_download_only() {
+        let pull_mode_label = if folder.pull_delete_local {
+            "仅拉取镜像 (云端→本地)".to_string()
+        } else {
+            "仅拉取更新 (云端→本地)".to_string()
+        };
+        if let Err(e) = std::fs::create_dir_all(folder.local_dir.trim()) {
+            return make_error_record(
+                id,
+                timestamp,
+                &target_name,
+                trigger,
+                &pull_mode_label,
+                started.elapsed().as_millis() as u64,
+                format!("无法创建本地接收目录 {}: {e}", folder.local_dir.trim()),
+                None,
+            );
+        }
+        let filter_file_guard = if filter_mode != FolderFilterMode::All && !filter_rules.is_empty() {
+            let lines = build_folder_filter_lines(filter_mode, &filter_rules);
+            match write_temp_lines_file("flt", &lines) {
+                Ok(g) => Some(g),
+                Err(e) => {
+                    return make_error_record(
+                        id,
+                        timestamp,
+                        &target_name,
+                        trigger,
+                        &pull_mode_label,
+                        started.elapsed().as_millis() as u64,
+                        e,
+                        None,
+                    );
+                }
+            }
+        } else {
+            None
+        };
+        let command = if folder.pull_delete_local { "sync" } else { "copy" };
+        let mut args = vec![
+            "--config".to_string(),
+            NULL_CONFIG.to_string(),
+            command.to_string(),
+            spec.live_remote.clone(),
+            folder.local_dir.trim().to_string(),
+        ];
+        if let Some(ref guard) = filter_file_guard {
+            args.push("--filter-from".to_string());
+            args.push(guard.0.to_string_lossy().to_string());
+            #[cfg(windows)]
+            args.push("--ignore-case".to_string());
+        }
+        args.extend(transfer_flags_for_target(target));
+        let cancel_rx = job_ctrl.begin().await;
+        return execute_rclone_transfer(
+            &rclone_exe,
+            &spec.envs,
+            &args,
+            &target_name,
+            trigger,
+            &pull_mode_label,
+            false,
+            started,
+            id,
+            timestamp,
+            job_ctrl,
+            cancel_rx,
+            &on_progress,
+        )
+        .await;
+    }
+
     let filtered_targeted: Option<Vec<String>> = only_rel_paths.filter(|p| !p.is_empty()).map(|paths| {
-        if include_subdirs.is_empty() {
+        if filter_mode == FolderFilterMode::All || filter_rules.is_empty() {
             paths.to_vec()
         } else {
             paths
                 .iter()
-                .filter(|rel| rel_path_in_include_subdirs(rel, &include_subdirs))
+                .filter(|rel| {
+                    SyncFolder::matches_filter_parts(filter_mode, &filter_rules, rel, false, false)
+                })
                 .cloned()
                 .collect()
         }
@@ -1530,7 +1608,7 @@ where
             checked_files: 0,
             transferred_bytes: 0,
             duration_ms: started.elapsed().as_millis() as u64,
-            summary: "本次变更不在已勾选子目录范围内，已跳过".to_string(),
+            summary: "本次变更不在同步过滤规则范围内，已跳过".to_string(),
             error_detail: None,
         };
     }
@@ -1555,9 +1633,12 @@ where
         None
     };
 
-    // rclone 不允许同时使用 --files-from-raw 与 --filter-from；非增量同步且启用了子目录白名单时写入临时过滤规则。
-    let filter_file_guard = if files_list_guard.is_none() && !include_subdirs.is_empty() {
-        let lines = build_include_subdir_filter_lines(&include_subdirs);
+    // rclone 不允许同时使用 --files-from-raw 与 --filter-from；非增量同步且启用了过滤规则时写入临时规则文件。
+    let filter_file_guard = if files_list_guard.is_none()
+        && filter_mode != FolderFilterMode::All
+        && !filter_rules.is_empty()
+    {
+        let lines = build_folder_filter_lines(filter_mode, &filter_rules);
         match write_temp_lines_file("flt", &lines) {
             Ok(g) => Some(g),
             Err(e) => {
@@ -1726,38 +1807,44 @@ fn escape_rclone_filter_literal(raw: &str) -> String {
     out
 }
 
-/// 为“仅同步指定一级子目录”生成 rclone 白名单过滤规则（目录级剪枝，跳过未选子目录与根目录散落文件）。
-pub fn build_include_subdir_filter_lines(include_subdirs: &[String]) -> Vec<String> {
-    let mut lines = Vec::new();
-    for sub in include_subdirs {
-        if SyncFolder::is_valid_include_subdir(sub) {
-            lines.push(format!("+ /{}/**", escape_rclone_filter_literal(sub)));
+/// 为多层白名单 / 黑名单生成 rclone 过滤规则（目录规则以 `/` 结尾，自动实现目录级剪枝）。
+pub fn build_folder_filter_lines(mode: FolderFilterMode, rules: &[String]) -> Vec<String> {
+    if mode == FolderFilterMode::All {
+        return Vec::new();
+    }
+    let normalized = SyncFolder::normalize_rule_list(rules);
+    if normalized.is_empty() {
+        return Vec::new();
+    }
+    let prefix = match mode {
+        FolderFilterMode::Include => '+',
+        FolderFilterMode::Exclude => '-',
+        FolderFilterMode::All => return Vec::new(),
+    };
+    let mut lines = Vec::with_capacity(normalized.len() + 1);
+    for rule in normalized {
+        if let Some(dir_path) = rule.strip_suffix('/') {
+            lines.push(format!("{prefix} /{}/**", escape_rclone_filter_literal(dir_path)));
+        } else {
+            lines.push(format!("{prefix} /{}", escape_rclone_filter_literal(&rule)));
         }
     }
-    if !lines.is_empty() {
-        lines.push("- *".to_string());
+    match mode {
+        FolderFilterMode::Include => lines.push("- **".to_string()),
+        FolderFilterMode::Exclude => lines.push("+ **".to_string()),
+        FolderFilterMode::All => {}
     }
     lines
 }
 
-fn rel_path_in_include_subdirs(rel: &str, include_subdirs: &[String]) -> bool {
-    if include_subdirs.is_empty() {
-        return true;
-    }
-    let clean = rel.replace('\\', "/");
-    let Some((first, rest)) = clean.trim_start_matches('/').split_once('/') else {
-        return false;
-    };
-    if rest.is_empty() {
-        return false;
-    }
-    include_subdirs.iter().any(|allowed| {
-        if cfg!(windows) {
-            allowed.to_lowercase() == first.to_lowercase()
-        } else {
-            allowed == first
-        }
-    })
+/// 兼容旧调用的一级子目录白名单过滤规则构造器。
+pub fn build_include_subdir_filter_lines(include_subdirs: &[String]) -> Vec<String> {
+    let rules: Vec<String> = include_subdirs
+        .iter()
+        .filter(|s| SyncFolder::is_valid_include_subdir(s))
+        .map(|s| format!("{s}/"))
+        .collect();
+    build_folder_filter_lines(FolderFilterMode::Include, &rules)
 }
 
 struct TempFileGuard(PathBuf);
@@ -2012,7 +2099,7 @@ where
         );
     }
 
-    if !Path::new(folder.local_dir.trim()).is_dir() {
+    if !folder.is_download_only() && !Path::new(folder.local_dir.trim()).is_dir() {
         return make_error_record(
             id,
             timestamp,
@@ -2129,15 +2216,21 @@ where
         );
     }
 
-    let include_subdirs = folder.normalized_include_subdirs();
+    let (filter_mode, filter_rules) = folder.effective_filter();
+    let mode_tag = match filter_mode {
+        FolderFilterMode::All => "all",
+        FolderFilterMode::Include => "include",
+        FolderFilterMode::Exclude => "exclude",
+    };
     let pair_key = format!(
-        "{}|{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}|{}",
         folder.local_dir.trim(),
         target.protocol.trim(),
         target.sanitized_remote_dir(),
         cfg.crypt_enabled,
         subdir,
-        include_subdirs.join("\u{001f}")
+        mode_tag,
+        filter_rules.join("\u{001f}")
     );
     let pair_key_path = bisync_workdir.join(".pair_key");
     let prev_key = std::fs::read_to_string(&pair_key_path).unwrap_or_default();
@@ -2156,8 +2249,8 @@ where
     let _ = std::fs::write(&pair_key_path, pair_key.as_bytes());
 
     let filters_file_path = bisync_workdir.join("filters.txt");
-    let filters_file_arg = if !include_subdirs.is_empty() {
-        let lines = build_include_subdir_filter_lines(&include_subdirs);
+    let filters_file_arg = if filter_mode != FolderFilterMode::All && !filter_rules.is_empty() {
+        let lines = build_folder_filter_lines(filter_mode, &filter_rules);
         if let Err(e) = std::fs::write(&filters_file_path, format!("{}\n", lines.join("\n"))) {
             job_ctrl.clear().await;
             return make_error_record(

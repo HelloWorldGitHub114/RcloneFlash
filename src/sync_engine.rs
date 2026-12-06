@@ -100,43 +100,84 @@ pub struct SyncCoordinator {
 }
 
 fn watched_folders(cfg: &AppConfig) -> Vec<WatchedFolder> {
-    cfg.folders.iter().filter(|folder| folder.enabled && folder.is_valid()).map(|folder| WatchedFolder {
-        id: folder.id.clone(),
-        name: folder.name.clone(),
-        local_dir: folder.local_dir.clone(),
-        include_subdirs: folder.normalized_include_subdirs(),
-    }).collect()
+    cfg.folders
+        .iter()
+        .filter(|folder| folder.enabled && folder.is_valid() && !folder.is_download_only())
+        .map(|folder| {
+            let (filter_mode, filter_rules) = folder.effective_filter();
+            WatchedFolder {
+                id: folder.id.clone(),
+                name: folder.name.clone(),
+                local_dir: folder.local_dir.clone(),
+                filter_mode,
+                filter_rules,
+            }
+        })
+        .collect()
 }
 
-fn sync_queue<'a>(
+pub fn build_sync_queue<'a>(
     cfg: &'a AppConfig,
     folder_ids: Option<&[String]>,
     single_target_id: Option<&str>,
     force_bisync_only: bool,
 ) -> Vec<(&'a SyncFolder, &'a CloudTarget, bool)> {
     let mut queue = Vec::new();
-    let bisync = cfg.bisync_target().filter(|target| {
-        cfg.bisync_enabled && target.enabled && target.is_valid()
-    });
     for folder in cfg.folders.iter().filter(|folder| {
         folder.enabled && folder.is_valid() && folder_ids.is_none_or(|ids| ids.contains(&folder.id))
     }) {
-        let primary = bisync.filter(|target| folder.matches_target(&target.id));
-        if force_bisync_only {
-            queue.extend(primary.map(|target| (folder, target, true)));
-            continue;
-        }
-        if single_target_id.is_none() && cfg.bisync_auto {
-            queue.extend(primary.map(|target| (folder, target, true)));
-        }
-        for target in cfg.targets.iter().filter(|target| {
-            target.enabled && target.is_valid() && folder.matches_target(&target.id)
-                && match single_target_id {
-                    Some(id) => target.id == id,
-                    None => !cfg.bisync_auto || primary.is_none_or(|item| item.id != target.id),
+        match folder.sync_direction {
+            crate::config::FolderSyncDirection::Download => {
+                if force_bisync_only {
+                    continue;
                 }
-        }) {
-            queue.push((folder, target, false));
+                if let Some(target) = cfg.targets.iter().find(|t| {
+                    t.enabled
+                        && t.is_valid()
+                        && folder.matches_target(&t.id)
+                        && single_target_id.is_none_or(|id| t.id == id)
+                }) {
+                    queue.push((folder, target, false));
+                }
+            }
+            crate::config::FolderSyncDirection::Bisync => {
+                // 1. 先与唯一双向主盘执行双向对账同步
+                if let Some(primary) = folder
+                    .bisync_target_id
+                    .as_deref()
+                    .and_then(|bid| cfg.targets.iter().find(|t| t.id == bid && t.enabled && t.is_valid()))
+                {
+                    if single_target_id.is_none_or(|id| primary.id == id) {
+                        queue.push((folder, primary, true));
+                    }
+                }
+                if force_bisync_only {
+                    continue;
+                }
+                // 2. 再按需把最新本地状态单向冷备到额外勾选的辅助目标
+                for target in cfg.targets.iter().filter(|t| {
+                    t.enabled
+                        && t.is_valid()
+                        && folder.bisync_target_id.as_deref() != Some(t.id.as_str())
+                        && folder.target_ids.iter().any(|id| id == &t.id)
+                        && single_target_id.is_none_or(|id| t.id == id)
+                }) {
+                    queue.push((folder, target, false));
+                }
+            }
+            crate::config::FolderSyncDirection::Upload => {
+                if force_bisync_only {
+                    continue;
+                }
+                for target in cfg.targets.iter().filter(|t| {
+                    t.enabled
+                        && t.is_valid()
+                        && folder.matches_target(&t.id)
+                        && single_target_id.is_none_or(|id| t.id == id)
+                }) {
+                    queue.push((folder, target, false));
+                }
+            }
         }
     }
     queue
@@ -344,6 +385,107 @@ impl SyncCoordinator {
         });
     }
 
+    /// 同步执行一轮批量同步并等待全部完成，返回本轮所有 SyncRecord（供 CLI 与 IPC 调用复用同一把锁与广播通道）。
+    pub async fn run_batch_sync_and_wait(
+        self: &Arc<Self>,
+        trigger: String,
+        folder_ids: Option<Vec<String>>,
+        single_target_id: Option<String>,
+        force_bisync_only: bool,
+    ) -> Result<Vec<SyncRecord>, String> {
+        let Ok(_guard) = self.sync_lock.try_lock() else {
+            return Err("当前已有同步或云盘传输任务正在执行，请稍后再试".to_string());
+        };
+        let cfg = self.config.lock().await.clone();
+        if cfg.crypt_enabled && cfg.crypt_password.is_empty() {
+            return Err("已开启端到端加密但尚未设置加密主密码，请先在软件设置中配置主密码".to_string());
+        }
+        let queue = build_sync_queue(
+            &cfg,
+            folder_ids.as_deref(),
+            single_target_id.as_deref(),
+            force_bisync_only,
+        );
+        if queue.is_empty() {
+            return Err("没有匹配且已启用的文件夹与存储目标可执行同步".to_string());
+        }
+
+        let _ = self.tx.send(EngineEvent::SyncStarted);
+        self.watcher.notify_sync_started();
+        let max_hist = cfg.clamped_max_history();
+        let mut records = Vec::with_capacity(queue.len());
+        let mut any_success = false;
+        let mut rate_limited_targets: HashSet<String> = HashSet::new();
+        let tx = &self.tx;
+        let on_progress = |event| {
+            let _ = tx.send(EngineEvent::Progress(event));
+        };
+
+        for idx in 0..queue.len() {
+            let (folder, target, is_bisync) = queue[idx];
+            if rate_limited_targets.contains(&target.id) {
+                continue;
+            }
+            let record = if is_bisync {
+                let reason = if force_bisync_only {
+                    trigger.clone()
+                } else {
+                    format!("{trigger} · 双向主盘")
+                };
+                run_bisync_with_progress(
+                    &cfg,
+                    folder,
+                    target,
+                    &self.data_dir,
+                    &reason,
+                    self.job_ctrl.clone(),
+                    on_progress,
+                )
+                .await
+            } else {
+                run_sync_with_progress_filtered(
+                    &cfg,
+                    folder,
+                    target,
+                    &trigger,
+                    None,
+                    self.job_ctrl.clone(),
+                    on_progress,
+                )
+                .await
+            };
+            any_success |= record.status == "success";
+            let was_cancelled = record.status == "cancelled";
+            if is_rate_limit_record(&record) {
+                rate_limited_targets.insert(target.id.clone());
+            }
+            let history = append_history(&self.data_dir, record.clone(), max_hist)
+                .unwrap_or_else(|_| load_history(&self.data_dir));
+            let has_more_runnable = !was_cancelled
+                && queue[idx + 1..]
+                    .iter()
+                    .any(|(_, next_t, _)| !rate_limited_targets.contains(&next_t.id));
+            let all_done = !has_more_runnable;
+            if all_done && any_success && !was_cancelled {
+                self.periodic_fail_streak.store(0, Ordering::SeqCst);
+                self.periodic_next_allowed_epoch.store(0, Ordering::SeqCst);
+                self.mark_last_sync_now().await;
+            }
+            let _ = self.tx.send(EngineEvent::SyncFinished {
+                record: record.clone(),
+                history,
+                all_done,
+            });
+            records.push(record);
+            if all_done {
+                break;
+            }
+        }
+
+        self.watcher.notify_sync_finished();
+        Ok(records)
+    }
+
     pub fn spawn_batch_sync(
         self: &Arc<Self>,
         trigger: String,
@@ -402,7 +544,7 @@ impl SyncCoordinator {
             }
 
             let cfg = me.config.lock().await.clone();
-            let queue = sync_queue(&cfg, folder_ids.as_deref(), single_target_id.as_deref(), force_bisync_only);
+            let queue = build_sync_queue(&cfg, folder_ids.as_deref(), single_target_id.as_deref(), force_bisync_only);
             if queue.is_empty() || (cfg.crypt_enabled && cfg.crypt_password.is_empty()) {
                 let _ = me.tx.send(EngineEvent::SyncIdle);
                 me.watcher.notify_sync_finished();
@@ -426,10 +568,15 @@ impl SyncCoordinator {
                 if rate_limited_targets.contains(&target.id) {
                     continue;
                 }
-                let only_paths = folder_changes
-                    .as_ref()
-                    .and_then(|m| m.get(&folder.id))
-                    .and_then(|opt| opt.as_deref());
+                // 双向同步刚合并完远端改动，辅助冷备目标走完整差量核对以确保远端拉回的新文件也被备份。
+                let only_paths = if folder.is_bisync() {
+                    None
+                } else {
+                    folder_changes
+                        .as_ref()
+                        .and_then(|m| m.get(&folder.id))
+                        .and_then(|opt| opt.as_deref())
+                };
                 let record = if is_bisync {
                     let reason = if force_bisync_only { trigger.clone() } else { format!("{trigger} · 双向主盘") };
                     run_bisync_with_progress(&cfg, folder, target, &me.data_dir, &reason, me.job_ctrl.clone(), on_progress).await

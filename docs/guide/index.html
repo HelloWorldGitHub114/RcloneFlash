@@ -1,0 +1,818 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>使用指南与网盘图鉴 — RcloneFlash</title>
+  <meta name="description" content="RcloneFlash 完整使用指南：5 大类网盘与存储协议详解、具体填写格式与常见排错、4 步完成配置、自动同步与独立加密云盘玩法、回收站还原与换机迁移说明。" />
+  <link rel="icon" type="image/png" href="../assets/icon.png" />
+  <link rel="stylesheet" href="../styles.css" />
+  <style>
+    .guide-page-wrap {
+      padding: 108px 0 88px;
+    }
+    .guide-hero {
+      max-width: 780px;
+      margin-bottom: 34px;
+    }
+    .guide-hero h1 {
+      margin: 8px 0 12px;
+      font-size: clamp(28px, 4vw, 42px);
+      font-weight: 900;
+      line-height: 1.18;
+      letter-spacing: -0.025em;
+    }
+    .guide-hero p {
+      margin: 0;
+      font-size: 15.5px;
+      color: var(--text-sub);
+      line-height: 1.75;
+    }
+    .guide-layout {
+      display: grid;
+      grid-template-columns: 220px minmax(0, 1fr);
+      gap: 28px;
+      align-items: start;
+    }
+    .guide-toc {
+      position: sticky;
+      top: 86px;
+      padding: 16px;
+      border-radius: 16px;
+      background: var(--glass);
+      border: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .guide-toc-title {
+      font-size: 12px;
+      font-weight: 800;
+      letter-spacing: 0.06em;
+      color: var(--text-muted);
+      margin-bottom: 4px;
+    }
+    .guide-toc a {
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--text-sub);
+      padding: 6px 10px;
+      border-radius: 9px;
+      transition: background 0.15s, color 0.15s;
+    }
+    .guide-toc a:hover {
+      text-decoration: none;
+      background: var(--surface-soft);
+      color: var(--text);
+    }
+    .guide-toc-tip {
+      margin-top: 8px;
+      padding-top: 10px;
+      border-top: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--text-muted);
+      line-height: 1.6;
+    }
+    .guide-main {
+      display: flex;
+      flex-direction: column;
+      gap: 26px;
+      min-width: 0;
+    }
+    .doc-section {
+      border-radius: 22px;
+      padding: 26px 28px;
+      background: var(--glass);
+      border: 1px solid var(--border);
+      scroll-margin-top: 90px;
+    }
+    .doc-section h2 {
+      margin: 0 0 10px;
+      font-size: 22px;
+      font-weight: 850;
+      letter-spacing: -0.015em;
+    }
+    .doc-intro {
+      margin: 0 0 18px;
+      font-size: 15px;
+      color: var(--text-sub);
+      line-height: 1.75;
+    }
+    .doc-card-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .doc-proto-card,
+    .doc-step-card {
+      padding: 18px 20px;
+      border-radius: 16px;
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .doc-card-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .doc-card-top h3 {
+      margin: 0;
+      font-size: 16.5px;
+      font-weight: 800;
+    }
+    .doc-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 3px 10px;
+      border-radius: 99px;
+      font-size: 12px;
+      font-weight: 700;
+      background: rgba(124, 110, 255, 0.16);
+      color: var(--accent-2);
+    }
+    html[data-theme="light"] .doc-badge {
+      color: var(--accent);
+    }
+    .doc-brands {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .brand-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 99px;
+      background: var(--bg-elev);
+      border: 1px solid var(--border-hi);
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text);
+    }
+    .brand-chip svg {
+      display: block;
+      flex-shrink: 0;
+    }
+    .doc-text {
+      margin: 0;
+      font-size: 14.5px;
+      color: var(--text-sub);
+      line-height: 1.8;
+    }
+    .doc-text strong { color: var(--text); }
+    .doc-kv-list {
+      margin: 0;
+      padding: 0;
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .doc-kv-list li {
+      font-size: 14.5px;
+      color: var(--text-sub);
+      line-height: 1.78;
+      padding-left: 14px;
+      position: relative;
+    }
+    .doc-kv-list li::before {
+      content: "";
+      position: absolute;
+      left: 0;
+      top: 11px;
+      width: 5px;
+      height: 5px;
+      border-radius: 50%;
+      background: var(--accent-2);
+    }
+    .doc-kv-list li strong { color: var(--text); }
+    .doc-example-box {
+      padding: 11px 14px;
+      border-radius: 12px;
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      font-size: 13.5px;
+      color: var(--text-sub);
+      line-height: 1.7;
+    }
+    .doc-example-box strong { color: var(--text); }
+    .doc-pitfall {
+      padding: 10px 14px;
+      border-radius: 12px;
+      background: var(--warn-soft);
+      border: 1px solid rgba(251, 191, 36, 0.24);
+      font-size: 13.5px;
+      color: var(--text-sub);
+      line-height: 1.7;
+    }
+    html[data-theme="light"] .doc-pitfall {
+      border-color: rgba(180, 83, 9, 0.22);
+    }
+    .doc-pitfall strong { color: var(--warn); }
+    .doc-callout {
+      margin-top: 14px;
+      padding: 13px 16px;
+      border-radius: 14px;
+      background: var(--warn-soft);
+      border: 1px solid rgba(251, 191, 36, 0.28);
+      color: var(--text);
+      font-size: 14px;
+      line-height: 1.75;
+    }
+    html[data-theme="light"] .doc-callout {
+      border-color: rgba(180, 83, 9, 0.25);
+    }
+    .doc-callout strong { color: var(--warn); }
+    .doc-links-bar {
+      margin-top: 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+      font-size: 13.5px;
+      color: var(--text-muted);
+    }
+    .doc-links-right {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+    .doc-table-wrap {
+      overflow-x: auto;
+      padding: 8px;
+      border-radius: 14px;
+      border: 1px solid var(--border);
+      background: var(--surface-soft);
+    }
+    .doc-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 14px;
+      min-width: 520px;
+    }
+    .doc-table th,
+    .doc-table td {
+      padding: 13px 15px;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+      line-height: 1.65;
+    }
+    .doc-table th {
+      color: var(--text-muted);
+      font-size: 13px;
+      font-weight: 700;
+    }
+    .doc-table tbody tr:last-child td { border-bottom: none; }
+    .doc-table td strong { color: var(--text); }
+    .ai-hero-section {
+      background: linear-gradient(150deg, rgba(124, 110, 255, 0.12), rgba(56, 189, 248, 0.06) 55%, var(--glass));
+      border-color: rgba(124, 110, 255, 0.32);
+    }
+    html[data-theme="light"] .ai-hero-section {
+      background: linear-gradient(150deg, rgba(91, 77, 245, 0.08), rgba(2, 132, 199, 0.04) 55%, var(--glass));
+      border-color: rgba(91, 77, 245, 0.28);
+    }
+    .ai-head-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+    .ai-head-row h2 { margin: 0; }
+    .ai-prompt-list {
+      margin: 8px 0 0;
+      padding: 0;
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .ai-prompt-list li {
+      padding: 10px 13px;
+      border-radius: 10px;
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      font-size: 13.5px;
+      color: var(--text);
+      line-height: 1.65;
+    }
+    .ai-prompt-tag {
+      display: inline-block;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--accent-2);
+      margin-right: 6px;
+    }
+    html[data-theme="light"] .ai-prompt-tag { color: var(--accent); }
+    .doc-inline-links {
+      display: inline-flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-left: 4px;
+    }
+    .doc-inline-links a {
+      font-weight: 700;
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }
+    .ai-skip-note {
+      margin: 14px 0 0;
+      font-size: 13px;
+      color: var(--text-muted);
+    }
+
+    @media (max-width: 900px) {
+      .guide-layout { grid-template-columns: 1fr; }
+      .guide-toc { position: static; }
+      .doc-section { padding: 20px 18px; }
+    }
+  </style>
+</head>
+<body>
+  <div id="scroll-progress" class="scroll-progress" aria-hidden="true"></div>
+  <div class="grain-overlay" aria-hidden="true"></div>
+
+  <header class="floating-nav-wrap">
+    <nav class="floating-nav" aria-label="主导航">
+      <a class="brand" href="../">
+        <img class="brand-icon" src="../assets/icon.png" alt="RcloneFlash" width="28" height="28" />
+        <span class="brand-name">RcloneFlash</span>
+        <span class="ver-chip">指南</span>
+      </a>
+
+      <div class="nav-links">
+        <a href="../">返回首页</a>
+        <a href="#ai-assist">让 AI 帮你配</a>
+        <a href="#protocols">网盘图鉴</a>
+        <a href="#steps">初次配置</a>
+        <a href="#modes">同步机制</a>
+        <a href="#tips">换机与维护</a>
+      </div>
+
+      <div class="nav-right">
+        <button id="btn-theme" class="icon-pill" type="button" title="切换暗夜 / 昼白主题" aria-label="切换主题">
+          <svg class="ic-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l1.41 1.41"></path>
+          </svg>
+          <svg class="ic-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+          </svg>
+        </button>
+        <a class="icon-pill" href="https://github.com/HelloWorldGitHub114/RcloneFlash" target="_blank" rel="noopener noreferrer" title="GitHub 仓库" aria-label="GitHub 仓库">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56 0-.28-.01-1.02-.02-2-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.08 11.08 0 0 1 5.8 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.42-2.7 5.39-5.27 5.68.42.36.79 1.07.79 2.16 0 1.56-.01 2.82-.01 3.2 0 .31.21.68.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/>
+          </svg>
+        </a>
+      </div>
+    </nav>
+  </header>
+
+  <main class="guide-page-wrap">
+    <div class="container">
+      <div class="guide-hero">
+        <h1>一步步跟着做，轻松配好同步与加密云盘</h1>
+        <p>可以把这个网页拖到屏幕一侧，一边对照一边在软件里填写（软件里的「指南」页也支持点击「独立小窗对照看」离线置顶）。完全不需要懂命令行，先找到你手里正在用或打算用的网盘类型，再照着下面的步骤依次填写即可。</p>
+      </div>
+
+      <div class="guide-layout">
+        <aside class="guide-toc" aria-label="本页目录">
+          <div class="guide-toc-title">目录导航</div>
+          <a href="#ai-assist">快捷通道：让 AI 帮你配</a>
+          <a href="#protocols">一、网盘与硬盘接入图鉴</a>
+          <a href="#steps">二、4 步完成初次配置</a>
+          <a href="#modes">三、搞懂同步机制</a>
+          <a href="#tips">四、换机迁移与日常维护</a>
+          <div class="guide-toc-tip">
+            小提示：RcloneFlash 本身完全免费，不提供网盘空间，而是连接你自己已有的网盘、NAS 或移动硬盘。
+          </div>
+        </aside>
+
+        <div class="guide-main">
+          <!-- 快捷通道：让 AI 帮你配置 -->
+          <section id="ai-assist" class="doc-section ai-hero-section">
+            <div class="ai-head-row">
+              <h2>太长不看？懒得动手？让 AI 帮你！</h2>
+              <span class="doc-badge">内置 CLI · Agent 友好</span>
+            </div>
+            <p class="doc-intro">
+              RcloneFlash 内置了命令行入口（<code>RcloneFlash.exe cli</code>）。如果你电脑上装着能执行本机命令的 AI 工具（如 <strong>Antigravity、Claude Code、Codex、Cursor、Gemini CLI、OpenCode</strong> 等），完全不必对着文档逐个点界面，把接入指令发给它、用大白话提要求就行。（纯网页版聊天框无法直接操作本机，但也可以让它按 <code>--help</code> 帮你写好命令再粘进终端。）
+            </p>
+
+            <div class="doc-card-stack">
+              <div class="doc-step-card">
+                <div class="doc-card-top">
+                  <h3>第 1 步：一键复制 AI 接入指令</h3>
+                  <span class="doc-badge">3 秒搞定</span>
+                </div>
+                <p class="doc-text">
+                  打开 RcloneFlash，进入顶栏<strong>「设置 → 命令行与 AI 助手接入」</strong>，点击<strong>「复制 AI 接入指令」</strong>。指令里已经自动填好你这台电脑上 <code>RcloneFlash.exe</code> 的实际路径，AI 拿到后会自己执行 <code>cli --help</code> 摸清所有可用命令。
+                </p>
+              </div>
+
+              <div class="doc-step-card">
+                <div class="doc-card-top">
+                  <h3>第 2 步：把指令发给 AI，附上一句大白话需求</h3>
+                  <span class="doc-badge">可直接套用示例</span>
+                </div>
+                <p class="doc-text">把刚复制的接入指令粘贴到 AI 对话框，紧接着用日常口吻告诉它你想做什么即可，例如：</p>
+                <ul class="ai-prompt-list">
+                  <li><span class="ai-prompt-tag">配同步与过滤</span>“帮我把 <code>D:\Work\笔记</code> 加进同步文件夹，排除 <code>cache/</code> 和 <code>.obsidian/workspace.json</code>，设成双向同步到我的主力 WebDAV 盘，再顺带冷备到移动硬盘。”</li>
+                  <li><span class="ai-prompt-tag">查报错与测连</span>“帮我查一下最近一次同步为什么失败了，顺便测试一下所有已启用的网盘连接是否通畅。”</li>
+                  <li><span class="ai-prompt-tag">配云端拉取</span>“把网盘里的 <code>SharedDocs</code> 设成仅从云端拉取到 <code>D:\共享资料</code>，不要删本地已有文件，配好后立刻拉取一轮。”</li>
+                </ul>
+              </div>
+
+              <div class="doc-step-card">
+                <div class="doc-card-top">
+                  <h3>第 3 步：看着界面实时更新，关键隐私仍在你手里</h3>
+                  <span class="doc-badge">自动脱敏 · 不删云端</span>
+                </div>
+                <p class="doc-text">
+                  RcloneFlash 正在运行或缩进托盘时，AI 通过本地回环改完配置后，软件界面会自动实时刷新；软件未启动时也能独立执行完立即退出。命令行自带安全边界：<strong>绝不输出明文密码或 Token、不允许关闭端到端加密、不提供云端删除命令</strong>。首次填写网盘密码或点击浏览器 OAuth 授权时自己在软件界面操作一下，其余建目录、配黑白名单、调同步方向与排查报错都可以放心交给 AI。
+                </p>
+              </div>
+            </div>
+
+            <p class="ai-skip-note">习惯自己一步步手动配置？直接跳过这里，从下方第一步开始看即可。</p>
+          </section>
+
+          <!-- 一、网盘与硬盘接入图鉴 -->
+          <section id="protocols" class="doc-section">
+            <h2>一、网盘与硬盘接入图鉴</h2>
+            <p class="doc-intro">不同网盘接入软件的方式不一样。不用记任何专业名词，先看下面五大分类里哪一类对应你手里有的（或准备注册的）网盘，再照着「具体怎么填」一步步填进去就行：</p>
+
+            <div class="doc-card-stack">
+              <!-- 1. 日常个人网盘 -->
+              <article class="doc-proto-card">
+                <div class="doc-card-top">
+                  <h3>1. 日常个人网盘（浏览器点一下登录）</h3>
+                  <span class="doc-badge">最省事 · 推荐先看</span>
+                </div>
+                <div class="doc-brands">
+                  <span class="brand-chip">
+                    <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M10.1 7.2a5.3 5.3 0 0 1 9.5 2.5A3.9 3.9 0 0 1 19.2 17.5H13.5l-3.4-10.3z" fill="#0364B8"/><path d="M6.4 10.6a4.5 4.5 0 0 1 7.8-2.2l2.1 9.1H6.2a3.5 3.5 0 0 1 .2-6.9z" fill="#0078D4"/><path d="M14.3 11.4a3.7 3.7 0 0 1 5.6 1.2 3.3 3.3 0 0 1-.8 4.9H10.7l3.6-6.1z" fill="#28A8EA"/></svg>
+                    <span>OneDrive</span>
+                  </span>
+                  <span class="brand-chip">
+                    <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M8.5 3.8h7l6.1 10.6h-7L8.5 3.8z" fill="#FFBA00"/><path d="M2.4 14.4L8.5 3.8l3.5 6.1-6.1 10.6-3.5-6.1z" fill="#00AC47"/><path d="M5.9 20.5l3.5-6.1h12.2l-3.5 6.1H5.9z" fill="#0066DA"/></svg>
+                    <span>Google Drive</span>
+                  </span>
+                  <span class="brand-chip">
+                    <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M7.2 3.8L2 7.2l5.2 3.4 4.8-3.4-4.8-3.4zm9.6 0L12 7.2l4.8 3.4L22 7.2l-5.2-3.4zM2 14l5.2 3.4 4.8-3.4-4.8-3.4L2 14zm14.8-3.4L12 14l4.8 3.4L22 14l-5.2-3.4zM7.2 18.6L12 15.2l4.8 3.4-4.8 3.2-4.8-3.2z" fill="#0061FF"/></svg>
+                    <span>Dropbox</span>
+                  </span>
+                  <span class="brand-chip">
+                    <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><rect x="2.5" y="4.5" width="19" height="15" rx="4.5" fill="#0061D5"/><path d="M6.3 8.5v7h1.4v-.8c.4.6 1 .9 1.8.9 1.4 0 2.4-1.1 2.4-2.6s-1-2.6-2.4-2.6c-.8 0-1.4.3-1.8.9V8.5H6.3zm2.9 3.1c.7 0 1.2.6 1.2 1.4s-.5 1.4-1.2 1.4-1.3-.6-1.3-1.4.6-1.4 1.3-1.4zm5.9-1.2c-1.5 0-2.6 1.1-2.6 2.6s1.1 2.6 2.6 2.6 2.6-1.1 2.6-2.6-1.1-2.6-2.6-2.6zm0 1.3c.7 0 1.2.5 1.2 1.3s-.5 1.3-1.2 1.3-1.2-.5-1.2-1.3.5-1.3 1.2-1.3z" fill="#fff"/></svg>
+                    <span>Box</span>
+                  </span>
+                  <span class="brand-chip">
+                    <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M7.5 18.5h10a4.2 4.2 0 0 0 .7-8.3A5.8 5.8 0 0 0 6.8 9.2a4.6 4.6 0 0 0 .7 9.3z" fill="#00B8D4"/><path d="M10.2 16V9.7h2.7c1.4 0 2.3.8 2.3 2s-.9 2-2.3 2h-1.2V16h-1.5zm1.5-3.5h1.1c.6 0 1-.3 1-.8s-.4-.8-1-.8h-1.1v1.6z" fill="#fff"/></svg>
+                    <span>pCloud</span>
+                  </span>
+                  <span class="brand-chip">
+                    <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="12" cy="12" r="9.5" fill="#D9272E"/><path d="M7.2 16V8h1.9l2.9 3.9L14.9 8h1.9v8h-1.8v-4.9L12.6 14h-1.2L9 11.1V16H7.2z" fill="#fff"/></svg>
+                    <span>MEGA</span>
+                  </span>
+                  <span class="brand-chip">
+                    <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M3.5 6.8A2.3 2.3 0 0 1 5.8 4.5h3.8l2 2h6.6a2.3 2.3 0 0 1 2.3 2.3v8.4a2.3 2.3 0 0 1-2.3 2.3H5.8a2.3 2.3 0 0 1-2.3-2.3V6.8z" fill="#6D4AFF"/><path d="M3.5 9.8h10.8l6.2 4.7v2.7a2.3 2.3 0 0 1-2.3 2.3H5.8a2.3 2.3 0 0 1-2.3-2.3V9.8z" fill="#A78BFA" opacity="0.65"/></svg>
+                    <span>Proton Drive</span>
+                  </span>
+                  <span class="brand-chip">
+                    <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><ellipse cx="12" cy="14.2" rx="9" ry="4.4" fill="#2D6DF6"/><path d="M7.2 12.8C7.8 9 9.7 6.8 12 6.8s4.2 2.2 4.8 6c-1.4.8-3.1 1.2-4.8 1.2s-3.4-.4-4.8-1.2z" fill="#FFCC00"/></svg>
+                    <span>Yandex Disk</span>
+                  </span>
+                </div>
+                <ul class="doc-kv-list">
+                  <li><strong>这是什么：</strong>平时最常见的个人云盘。例如微软账号自带 OneDrive（免费 5 GB，Microsoft 365 订阅含 1 TB），谷歌账号自带 Google Drive（免费 15 GB）；「全部协议」里还原生支持 <strong>iCloud Drive、PikPak、Koofr</strong> 等，无需自己找服务器地址。</li>
+                  <li><strong>在软件里一步步怎么填：</strong>
+                    ① 在主页点「+ 添加目标」，目标名称随便起（如「我的 OneDrive」），远端目录保持默认 <code>RcloneFlash</code>；
+                    ② 传输协议切到<strong>「全部协议」</strong>，直接点击上方对应网盘的图标；
+                    ③ 点击出现的<strong>「浏览器授权」</strong>按钮，会自动打开浏览器让你登录网盘账号并点「同意 / 允许」；
+                    ④ 浏览器显示 <code>Success</code> 页面后就可以关掉网页，回到 RcloneFlash 会发现授权码已自动填好，直接点右下角<strong>「测试连接」</strong>通过后保存即可。（注：MEGA 与 Proton Drive 不走浏览器跳转，直接按表单填邮箱和密码即可。）
+                  </li>
+                </ul>
+                <div class="doc-pitfall">
+                  <strong>常见卡壳排查：</strong>① Google Drive、Dropbox 等海外网盘在国内需先确保浏览器能正常访问官网；② 如果点「浏览器授权」后网页卡住或没弹出来，可以点软件里的「取消授权」，确认网络正常后再点一次。
+                </div>
+              </article>
+
+              <!-- 2. WebDAV -->
+              <article class="doc-proto-card">
+                <div class="doc-card-top">
+                  <h3>2. WebDAV 网盘、家用 NAS 与 OpenList</h3>
+                  <span class="doc-badge">国内直连最稳</span>
+                </div>
+                <div class="doc-brands">
+                  <span class="brand-chip">
+                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="#0284C7" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/><path d="M12 3a13 13 0 0 1 0 18M12 3a13 13 0 0 0 0 18"/></svg>
+                    <span>坚果云 / 123 云盘（VIP）</span>
+                  </span>
+                  <span class="brand-chip">InfiniCLOUD / Koofr</span>
+                  <span class="brand-chip">群晖 / 飞牛 / 极空间 / 威联通 NAS</span>
+                  <span class="brand-chip">Nextcloud / ownCloud / Cloudreve / Seafile</span>
+                  <span class="brand-chip">OpenList（接入百度 / 阿里 / 夸克网盘）</span>
+                </div>
+                <ul class="doc-kv-list">
+                  <li><strong>这是什么：</strong>WebDAV 是专门给第三方软件读写网盘的标准接口。国内不想折腾网络时最稳的选择：<strong>坚果云</strong>适合文档与笔记轻量同步，<strong>123 云盘（VIP）</strong>适合大容量备份，<strong>InfiniCLOUD / Koofr</strong>适合海外直连备用，家用 NAS 与开源私有云也几乎全部原生支持。</li>
+                  <li><strong>想接百度网盘 / 阿里云盘 / 夸克网盘怎么办？</strong>这三家个人网盘未开放标准接口，rclone 无法直连；推荐先在电脑或 NAS 上装纯净社区开源的 <strong>OpenList</strong>（原 AList 开源分支）把网盘挂成 WebDAV，然后在 RcloneFlash 的 WebDAV 页点<strong>「填入本机 OpenList / AList 地址」</strong>按钮即可自动填好 <code>http://127.0.0.1:5244/dav/</code>。<span class="doc-inline-links"><a href="https://doc.oplist.org" target="_blank" rel="noopener noreferrer">OpenList 官方安装与网盘挂载教程 ↗</a><a href="https://github.com/OpenListTeam/OpenList" target="_blank" rel="noopener noreferrer">OpenList GitHub 仓库 ↗</a></span></li>
+                  <li><strong>在软件里一步步怎么填：</strong>传输协议保持<strong>「WebDAV」</strong>，只需从网盘或 NAS 后台抄三项信息填进来：</li>
+                </ul>
+                <div class="doc-example-box">
+                  <strong>填写格式示例：</strong><br />
+                  · <strong>远端目录</strong>：保持 <code>RcloneFlash</code>（若连接 OpenList，则填后台挂载的网盘路径如 <code>百度网盘/RcloneFlash</code>）<br />
+                  · <strong>WebDAV 服务器地址</strong>：完整网址，如 <code>https://dav.example.com/dav/</code> 或本机 <code>http://127.0.0.1:5244/dav/</code><br />
+                  · <strong>用户名</strong>：你的网盘登录账号 / 邮箱，或 NAS / OpenList 用户名<br />
+                  · <strong>密码</strong>：网盘后台生成的<strong>第三方应用密码</strong>（或 NAS / OpenList 账户密码）
+                </div>
+                <div class="doc-pitfall">
+                  <strong>常见卡壳排查：</strong>① 测试连接报 <code>401 Unauthorized / 认证失败</code>，最常见原因是填成了平时登录网页的账号密码，请到网盘网页的「账户安全 → 第三方应用管理 / WebDAV」里新建一个专用应用密码；② 如果同步几十个小文件时偶发 <code>503</code> 限流报错，编辑该目标把最底下的并发数（同时传输 / 同时比对）调低到 <code>1 / 2</code> 即可。
+                </div>
+              </article>
+
+              <!-- 3. S3 对象存储 -->
+              <article class="doc-proto-card">
+                <div class="doc-card-top">
+                  <h3>3. 云对象存储（S3 协议）</h3>
+                  <span class="doc-badge">大容量 · 不限速 · 按量计费</span>
+                </div>
+                <div class="doc-brands">
+                  <span class="brand-chip">
+                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="#EA580C" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="6" rx="7.5" ry="2.8"/><path d="M4.5 6v11c0 1.6 3.4 2.8 7.5 2.8s7.5-1.2 7.5-2.8V6"/><path d="M4.5 11.5c0 1.6 3.4 2.8 7.5 2.8s7.5-1.2 7.5-2.8"/></svg>
+                    <span>Cloudflare R2（每月 10 GB 免费）</span>
+                  </span>
+                  <span class="brand-chip">阿里云 OSS</span>
+                  <span class="brand-chip">腾讯云 COS</span>
+                  <span class="brand-chip">华为云 OBS / 七牛云</span>
+                  <span class="brand-chip">AWS S3 / Backblaze B2 / MinIO</span>
+                </div>
+                <ul class="doc-kv-list">
+                  <li><strong>这是什么：</strong>可以理解成云厂商提供的「按实际占用空间计费、绝不限速的在线大仓库」。没有几十块一月的网盘会员套路，存几百 GB 资料一个月往往只要几块钱，其中 Cloudflare R2 还带每月 10 GB 永久免费且免下载流量费。</li>
+                  <li><strong>在软件里一步步怎么填：</strong>先登录云厂商网页控制台做两件事——① 新建一个<strong>存储桶（Bucket）</strong>并记下名字（如 <code>my-backup</code>）；② 在「密钥管理 / API Token」里生成一对密钥。回到软件，协议选<strong>「S3 对象存储」</strong>后对应填入：</li>
+                </ul>
+                <div class="doc-example-box">
+                  <strong>填写格式示例：</strong><br />
+                  · <strong>远端目录（关键！）</strong>：填你的存储桶名，例如 <code>my-backup</code> 或 <code>my-backup/RcloneFlash</code><br />
+                  · <strong>服务商（Provider）</strong>：不确定选 <code>Other</code> 即可通用，R2 / 阿里云 / 腾讯云也可对应选择<br />
+                  · <strong>接入点（Endpoint）</strong>：控制台里的访问域名，例如 <code>https://oss-cn-hangzhou.aliyuncs.com</code><br />
+                  · <strong>Access Key ID &amp; Secret Access Key</strong>：分别粘贴刚生成的两串密钥
+                </div>
+                <div class="doc-pitfall">
+                  <strong>常见卡壳排查：</strong>测试连接报 <code>NoSuchBucket</code> 或权限拒绝，90% 是忘了把最上面的「远端目录」改成自己创建的存储桶名（它默认写着 <code>RcloneFlash</code>，但对象存储要求第一级目录必须是真实存在的存储桶名）。
+                </div>
+              </article>
+
+              <!-- 4. SFTP / SMB / FTP -->
+              <article class="doc-proto-card">
+                <div class="doc-card-top">
+                  <h3>4. 自己的服务器与局域网共享（SFTP / SMB / FTP）</h3>
+                  <span class="doc-badge">服务器与内网共享</span>
+                </div>
+                <div class="doc-brands">
+                  <span class="brand-chip">
+                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="#0F9F6E" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><polyline points="7.5 10 10.5 12.5 7.5 15"/><line x1="12.5" y1="15" x2="16.5" y2="15"/></svg>
+                    <span>SFTP（Linux 云服务器 / 开启 SSH 的 NAS）</span>
+                  </span>
+                  <span class="brand-chip">
+                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="#6366F1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/><path d="M12 16v3M8 19h8"/></svg>
+                    <span>SMB（局域网电脑 / NAS 共享文件夹）</span>
+                  </span>
+                  <span class="brand-chip">FTP / FTPS</span>
+                </div>
+                <ul class="doc-kv-list">
+                  <li><strong>SFTP 怎么填：</strong>有 Linux 云服务器（VPS）或开了 SSH 的 NAS 时选「SFTP」。填服务器 IP、端口（默认 <code>22</code>）、用户名；下面「密码」和「私钥文件」二选一填即可（用密码就留空私钥）。远端目录建议写绝对路径如 <code>/data/RcloneFlash</code> 或直接 <code>RcloneFlash</code>（存在用户主目录下）。</li>
+                  <li><strong>SMB 局域网共享怎么填：</strong>在「全部协议」里点 <code>SMB 局域网</code>，填局域网设备 IP（如 <code>192.168.1.10</code>）、共享用户名和密码，把共享名填到「远端目录」（如 <code>Public/RcloneFlash</code>）。如果已在 Windows 里把共享目录映射成了盘符（例如 <code>Z:</code>），直接用下面第 5 类「本地 / 移动盘」选 <code>Z:\RcloneFlash</code> 更省事。</li>
+                </ul>
+              </article>
+
+              <!-- 5. 本地 / 移动盘 -->
+              <article class="doc-proto-card">
+                <div class="doc-card-top">
+                  <h3>5. U 盘、移动硬盘与本机另一块硬盘</h3>
+                  <span class="doc-badge">免连网 · 插上即用</span>
+                </div>
+                <div class="doc-brands">
+                  <span class="brand-chip">
+                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="#64748B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M5.4 13L7.6 5.5A2 2 0 0 1 9.5 4h5a2 2 0 0 1 1.9 1.5L18.6 13"/><circle cx="7.5" cy="16.5" r="1" fill="#64748B" stroke="none"/></svg>
+                    <span>移动硬盘 / U 盘 / 电脑其他分区</span>
+                  </span>
+                </div>
+                <ul class="doc-kv-list">
+                  <li><strong>这是什么：</strong>完全不需要注册网盘和连网，把插在电脑上的移动硬盘、U 盘或电脑里的另一块机械硬盘当备份目的地。一样可以和加密功能配合——相当于把普通移动硬盘变成加密保险箱。</li>
+                  <li><strong>在软件里一步步怎么填：</strong>协议选<strong>「本地 / 移动盘」</strong>，点「浏览文件夹」选中移动硬盘里用来存备份的空目录（例如 <code>G:\RcloneFlashBackup</code>），点「测试连接」确认可写入即可保存。</li>
+                </ul>
+                <div class="doc-pitfall">
+                  <strong>常见疑问：</strong>① 开了加密后，在资源管理器里打开移动硬盘看到一堆看不懂的乱码文件夹和文件名是<strong>正常现象</strong>（说明加密已生效，想看原文件请通过 RcloneFlash 的「云盘」页解密浏览）；② 如果某次插拔硬盘后盘符变了（比如从 <code>G:</code> 变成了 <code>H:</code>），在主页点该目标的「编辑」重新选一下盘符即可。
+                </div>
+              </article>
+            </div>
+
+            <div class="doc-links-bar">
+              <span>需要查阅更冷门协议的高级参数？底层的 rclone 提供了全套英文官方文档：</span>
+              <a href="https://rclone.org/docs/" target="_blank" rel="noopener noreferrer">查看 rclone 官方协议文档（英文，需访问外网） ↗</a>
+            </div>
+          </section>
+
+          <!-- 二、4 步完成初次配置 -->
+          <section id="steps" class="doc-section">
+            <h2>二、4 步完成初次配置</h2>
+            <p class="doc-intro">重要前提：<strong>「自动备份电脑文件夹」和「本地加密上传」互不绑死</strong>——你可以只备份不加密、只当独立加密云盘传私密文件，也可以两个一起开。</p>
+
+            <div class="doc-card-stack">
+              <div class="doc-step-card">
+                <div class="doc-card-top">
+                  <h3>第 1 步：添加并测通一个存储目标</h3>
+                  <span class="doc-badge">必做</span>
+                </div>
+                <p class="doc-text">打开软件，在主页「存储目标」区块点<strong>「+ 添加目标」</strong>。对照上面图鉴选好协议、填好参数后，点击右下角的<strong>「测试连接」</strong>，看到绿色成功提示后再点<strong>「保存目标」</strong>。</p>
+              </div>
+
+              <div class="doc-step-card">
+                <div class="doc-card-top">
+                  <h3>第 2 步：按需开启端到端加密，并存好恢复指南</h3>
+                  <span class="doc-badge">推荐 · 可选</span>
+                </div>
+                <p class="doc-text">如果只想普通多盘备份，跳过这步即可。如果想让网盘完全看不懂你的文件名和内容，点顶栏<strong>「设置 → 端到端加密」</strong>，勾选开启后点<strong>「生成」</strong>生成随机主密码，然后<strong>立刻点击「复制恢复指南」保存到手机备忘录或离线文档</strong>。</p>
+              </div>
+
+              <div class="doc-step-card">
+                <div class="doc-card-top">
+                  <h3>第 3 步：选同步文件夹，或直接进「云盘」传文件</h3>
+                  <span class="doc-badge">两种玩法任选</span>
+                </div>
+                <p class="doc-text">
+                  <strong>玩法 A（自动同步、双向或拉取）：</strong>回到主页，在「同步文件夹」点<strong>「+ 添加文件夹」</strong>选好本地目录，在同一页面就能选<strong>单向备份 / 双向同步 / 仅从云端拉取</strong>；如果目录很杂，可切到<strong>「白名单」或「黑名单」</strong>逐层浏览勾选要同步或排除的子目录与单个文件。保存后点<strong>「立即同步」</strong>。<br />
+                  <strong>玩法 B（独立加密私人云盘）：</strong>不想绑定本地文件夹，直接点顶栏<strong>「云盘 → 独立仓库」</strong>，像用普通网盘一样直接把照片、证件或私密文件拖进去上传，随时按需勾选下载。
+                </p>
+              </div>
+
+              <div class="doc-step-card">
+                <div class="doc-card-top">
+                  <h3>第 4 步：按需开启托盘后台与开机自启</h3>
+                  <span class="doc-badge">省心挂机 · 可选</span>
+                </div>
+                <p class="doc-text">去<strong>「设置 → 启动与后台」</strong>勾选「关闭窗口时缩进托盘挂后台」和「开机自启」。以后点右上角关闭窗口时，软件会彻底销毁界面进程释放内存，后台静默帮你盯着改动自动备份。</p>
+              </div>
+            </div>
+
+            <div class="doc-callout">
+              <strong>密码安全提醒：</strong>加密主密码仅保存在你的本机，没有「找回密码」功能。开启加密后，如果既忘记主密码又没保存恢复指南，云端密文谁都解不开，务必把恢复指南留好备份。
+            </div>
+          </section>
+
+          <!-- 三、搞懂同步机制 -->
+          <section id="modes" class="doc-section">
+            <h2>三、搞懂同步机制</h2>
+            <p class="doc-intro">为了防止自动同步、手动传私密文件和删除回收站互相打架，软件会在你指定的网盘远端目录下自动分出三个互不干扰的区：</p>
+
+            <div class="doc-table-wrap">
+              <table class="doc-table">
+                <thead>
+                  <tr>
+                    <th>网盘内目录</th>
+                    <th>对应软件位置</th>
+                    <th>用途说明</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><code>sync/</code></td>
+                    <td>主页「同步文件夹」 / 云盘「同步目录」</td>
+                    <td>存放你添加到主页、自动同步备份的电脑文件夹，每个文件夹各自对应一个子目录。</td>
+                  </tr>
+                  <tr>
+                    <td><code>storage/</code></td>
+                    <td>顶栏「云盘 → 独立仓库」</td>
+                    <td>完全不绑定本地目录，用来手动拖拽加密上传、新建文件夹、下载和删除私密文件；各网盘仓库相互独立。</td>
+                  </tr>
+                  <tr>
+                    <td><code>history/</code></td>
+                    <td>顶栏「云盘 → 回收站」</td>
+                    <td>开启回收站后，被改坏覆盖或误删的旧文件都会先存进这里，可按时间浏览、下载、一键原位还原或手动彻底删除。</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div class="doc-card-stack" style="margin-top:16px">
+              <div class="doc-step-card">
+                <div class="doc-card-top">
+                  <h3>什么时候会自动同步？</h3>
+                </div>
+                <p class="doc-text">
+                  <strong>1. 实时变更监听（默认开启，停手 20 秒后传）：</strong>只要软件开着，保存文件后倒计时结束就会精准上传变动文件夹，不依赖定时周期。<br />
+                  <strong>2. 定时周期（默认关闭）：</strong>适合两台电脑双向同步时定时拉取另一端改动、关闭实时监听改为按点批量备份，以及电脑关机错过周期后开机自动补漏。<br />
+                  <strong>3. 启动自动同步（默认开启）：</strong>每次打开软件或开机进托盘时自动核对一轮。
+                </p>
+              </div>
+
+              <div class="doc-step-card">
+                <div class="doc-card-top">
+                  <h3>单向备份、双向同步与单向拉取怎么选？</h3>
+                </div>
+                <p class="doc-text">
+                  三个方向全部统一在每个文件夹的编辑页中单独配置，不同文件夹互不干扰：<br />
+                  <strong>单向备份（电脑 → 网盘，默认推荐）：</strong>可备份到全部或指定多个目标，并在每个目标里独立勾选「本地删文件是否同步删云端」和「启用回收站（支持限制保留版本数和保留天数）」。<br />
+                  <strong>双向同步（电脑 ⇄ 网盘，两台电脑互改）：</strong>为该文件夹绑定唯一的双向主盘，并可折叠勾选其他目标顺带做单向冷备；软件会在本地保存上次对账账本，哪边新增/删改自动合并到另一边，若两边同时改了同一文件，较新版留原名，较旧版会带 <code>conflict</code> 后缀留存并归档进回收站。首次把空目录连到已有大量数据的网盘前，请先去「云盘」把文件下到本地再开双向。<br />
+                  <strong>仅从云端拉取（网盘 → 电脑，不改动云端）：</strong>绑定唯一来源目标，适合定期把共享资料单向更新到本机；默认只拉取新增和更新、不删本地独有文件，需要严格与云端一致时可手动勾选「严格镜像」。若只是临时取回个别文件，也可以直接在顶栏「云盘」勾选下载。
+                </p>
+              </div>
+            </div>
+          </section>
+
+          <!-- 四、换机迁移与日常维护 -->
+          <section id="tips" class="doc-section">
+            <h2>四、换机迁移与日常维护</h2>
+            <div class="doc-card-stack">
+              <div class="doc-step-card">
+                <div class="doc-card-top">
+                  <h3>换新电脑或重装系统怎么迁移？</h3>
+                </div>
+                <p class="doc-text">
+                  为了防止别人把软件文件夹拷走偷看密码，Windows 下的 <code>config.vault</code> 绑定了当前电脑的系统账户。换电脑前，在旧电脑<strong>「设置 → 配置迁移与加密备份」</strong>导出一个独立口令加密的 <code>.rfcfg</code> 配置包，拷到新电脑导入、重新挑一下本地路径，再到顶栏「云盘」把文件下载回来即可（就算旧电脑坏了，只要留着恢复指南，也能用开源原版 rclone 独立解密取回全部文件）。
+                </p>
+              </div>
+
+              <div class="doc-step-card">
+                <div class="doc-card-top">
+                  <h3>绿色免安装、不写 C 盘与托盘内存释放</h3>
+                </div>
+                <p class="doc-text">
+                  软件的所有配置、日志与界面缓存全部收敛在程序同级的 <code>rcloneflash-data/</code> 文件夹内，不用安装、不装系统服务，直接删掉文件夹就彻底卸载。在设置里打开「关闭窗口时缩进托盘挂后台」后，关窗会直接销毁界面窗口释放渲染进程，后台只留原生主程序；如果老旧电脑开着窗口也想省内存，还可以顺手开启「网页低内存模式」并一键重建窗口生效。
+                </p>
+              </div>
+            </div>
+
+            <div class="doc-links-bar">
+              <span>配置时遇到报错或有未覆盖的问题？</span>
+              <div class="doc-links-right">
+                <a href="https://github.com/HelloWorldGitHub114/RcloneFlash/issues" target="_blank" rel="noopener noreferrer">前往 GitHub 提反馈 ↗</a>
+                <a href="../">返回项目首页</a>
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-row">
+      <div class="f-brand">
+        <img src="../assets/icon.png" alt="" width="20" height="20" />
+        <span>RcloneFlash</span>
+        <span class="sep">·</span>
+        <a href="https://github.com/HelloWorldGitHub114/RcloneFlash/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">Apache-2.0</a>
+      </div>
+      <div class="f-meta">
+        <a href="../">返回项目首页</a>
+        <span class="sep">·</span>
+        <a href="https://github.com/HelloWorldGitHub114/RcloneFlash/issues" target="_blank" rel="noopener noreferrer">问题反馈</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      const THEME_KEY = "rcloneflash-site-theme-v2";
+      const apply = (theme, persist) => {
+        const eff = theme === "light" ? "light" : "dark";
+        document.documentElement.setAttribute("data-theme", eff);
+        if (persist) {
+          try { localStorage.setItem(THEME_KEY, eff); } catch (_) {}
+        }
+      };
+      let saved = null;
+      try { saved = localStorage.getItem(THEME_KEY); } catch (_) {}
+      apply(saved || "dark", false);
+
+      document.getElementById("btn-theme")?.addEventListener("click", () => {
+        const next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
+        apply(next, true);
+      });
+
+      const bar = document.getElementById("scroll-progress");
+      const onScroll = () => {
+        if (!bar) return;
+        const max = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
+        bar.style.width = `${Math.min(100, Math.max(0, (window.scrollY / max) * 100)).toFixed(2)}%`;
+      };
+      window.addEventListener("scroll", onScroll, { passive: true });
+      window.addEventListener("resize", onScroll, { passive: true });
+      onScroll();
+    })();
+  </script>
+</body>
+</html>

@@ -1,6 +1,9 @@
 #![cfg_attr(all(not(debug_assertions), target_os = "windows"), windows_subsystem = "windows")]
 
 fn main() {
+    if rclone_flash_lib::cli::should_run_cli_from_args(std::env::args()) {
+        std::process::exit(rclone_flash_lib::cli::run_cli_main());
+    }
     rclone_flash_lib::run();
 }
 
@@ -15,8 +18,10 @@ mod tests {
     use rclone_flash_lib::build_webview_browser_args;
     use rclone_flash_lib::config::{
         append_history, load_config, normalize_config, save_config, trim_history, AppConfig,
-        CloudTarget, SyncFolder, SyncRecord,
+        CloudTarget, FolderFilterMode, FolderSyncDirection, SyncFolder, SyncRecord,
     };
+    use rclone_flash_lib::ipc::{start_ipc_server, try_call_running_instance};
+    use rclone_flash_lib::validate_allowed_external_url;
     #[cfg(windows)]
     use rclone_flash_lib::dpapi::{protect_bytes, unprotect_bytes};
     use rclone_flash_lib::rclone::{
@@ -30,8 +35,8 @@ mod tests {
     };
     use rclone_flash_lib::single_instance::{acquire_or_signal, AcquireResult};
     use rclone_flash_lib::sync_engine::{
-        compute_periodic_backoff_secs, is_periodic_sync_due, now_epoch_secs, EngineEvent,
-        SyncCoordinator,
+        build_sync_queue, compute_periodic_backoff_secs, is_periodic_sync_due, now_epoch_secs,
+        EngineEvent, SyncCoordinator,
     };
     use rclone_flash_lib::watcher::{FolderChangeBatch, WatchedFolder, WatcherController};
     use tokio::sync::mpsc;
@@ -914,7 +919,11 @@ mod tests {
             ("b", "B", inner.clone()),
             ("missing", "缺失", root.join("missing")),
         ].into_iter().map(|(id, name, dir)| WatchedFolder {
-            id: id.into(), name: name.into(), local_dir: dir.display().to_string(), include_subdirs: vec![],
+            id: id.into(),
+            name: name.into(),
+            local_dir: dir.display().to_string(),
+            filter_mode: FolderFilterMode::All,
+            filter_rules: vec![],
         }).collect(), true, 3);
         let timeout = std::time::Duration::from_secs(10);
         let initial = tokio::time::timeout(timeout, state_rx.recv()).await.unwrap().unwrap();
@@ -1346,9 +1355,11 @@ mod tests {
         assert_eq!(merged.config.targets.len(), 2);
         let new_tgt = merged.config.targets.iter().find(|t| t.name == "PkgWebDAV").unwrap();
         assert_ne!(new_tgt.id, "t1");
-        // 本机 bisync 保持原状
-        assert!(merged.config.bisync_enabled);
-        assert_eq!(merged.config.bisync_target_id.as_deref(), Some("t1"));
+        // 本机原全局 bisync 自动迁移到本机文件夹且保持绑定 t1
+        let host_f = merged.config.folders.iter().find(|f| f.id == "folder_1").unwrap();
+        assert_eq!(host_f.sync_direction, FolderSyncDirection::Bisync);
+        assert_eq!(host_f.bisync_target_id.as_deref(), Some("t1"));
+        assert!(!merged.config.bisync_enabled);
         // 空目录文件夹被自动暂停且 target_ids 重写为新 ID
         let f_empty = merged.config.folders.iter().find(|f| f.remote_subdir == "Notes-PC2").unwrap();
         assert!(!f_empty.enabled);
@@ -1388,9 +1399,12 @@ mod tests {
         assert_eq!(ov.config.folders.len(), 1);
         assert!(ov.config.folders[0].target_ids.is_empty());
         assert!(ov.summary.bisync_preselected);
-        assert_eq!(ov.config.bisync_target_id.as_deref(), Some(ov.config.targets[0].id.as_str()));
-        assert!(!ov.config.bisync_enabled);
-        assert!(!ov.config.bisync_auto);
+        assert_eq!(ov.config.folders[0].sync_direction, FolderSyncDirection::Bisync);
+        assert_eq!(
+            ov.config.folders[0].bisync_target_id.as_deref(),
+            Some(ov.config.targets[0].id.as_str())
+        );
+        assert!(!ov.config.folders[0].enabled);
     }
 
     #[tokio::test]
@@ -2204,7 +2218,8 @@ mod tests {
                 id: "inc_f1".into(),
                 name: "项目库".into(),
                 local_dir: src_dir.display().to_string(),
-                include_subdirs: vec![],
+                filter_mode: FolderFilterMode::All,
+                filter_rules: vec![],
             }],
             true,
             3,
@@ -2388,7 +2403,7 @@ mod tests {
         ]);
         assert_eq!(
             lines,
-            vec!["+ /accounts/**", "+ /\\[Backup\\]\\*\\?/**", "- *"]
+            vec!["+ /accounts/**", "+ /\\[Backup\\]\\*\\?/**", "- **"]
         );
 
         let root = scratch_dir("include_subdirs_e2e");
@@ -2435,6 +2450,7 @@ mod tests {
             enabled: true,
             target_ids: vec![],
             include_subdirs: vec!["accounts".into(), "backup".into()],
+            ..SyncFolder::default()
         };
         let cfg = AppConfig {
             crypt_enabled: true,
@@ -2470,7 +2486,8 @@ mod tests {
                 id: "sub_f1".into(),
                 name: "AppData".into(),
                 local_dir: src_dir.display().to_string(),
-                include_subdirs: vec!["accounts".into(), "backup".into()],
+                filter_mode: FolderFilterMode::Include,
+                filter_rules: vec!["accounts/".into(), "backup/".into()],
             }],
             true,
             3,
@@ -2511,7 +2528,8 @@ mod tests {
         )
         .unwrap();
         let preview = build_import_preview("sid_sub".into(), &payload, &AppConfig::default());
-        assert_eq!(preview.folders[0].include_subdirs, vec!["accounts", "backup"]);
+        assert_eq!(preview.folders[0].filter_mode, FolderFilterMode::Include);
+        assert_eq!(preview.folders[0].filter_rules, vec!["accounts/", "backup/"]);
         let imported = build_imported_config(
             &AppConfig::default(),
             &payload,
@@ -2535,8 +2553,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            imported.config.folders[0].include_subdirs,
-            vec!["accounts", "backup"]
+            imported.config.folders[0].filter_mode,
+            FolderFilterMode::Include
+        );
+        assert_eq!(
+            imported.config.folders[0].filter_rules,
+            vec!["accounts/", "backup/"]
         );
         assert!(imported.config.folders[0].enabled);
 
@@ -2571,5 +2593,421 @@ mod tests {
             "folder must be paused when selected include_subdirs are all missing/empty even if root has unselected files"
         );
         assert_eq!(imported_paused.summary.paused_empty_folders, 1);
+    }
+
+    #[tokio::test]
+    async fn multilevel_whitelist_blacklist_and_legacy_migration() {
+        // 1. 旧版 include_subdirs 在 normalize_config 时自动迁移到多层白名单
+        let legacy_cfg = normalize_config(AppConfig {
+            folders: vec![SyncFolder {
+                id: "leg_1".into(),
+                name: "Legacy".into(),
+                local_dir: scratch_dir("legacy_mig").display().to_string(),
+                remote_subdir: "Legacy".into(),
+                include_subdirs: vec!["subA".into(), "subB".into()],
+                ..SyncFolder::default()
+            }],
+            ..AppConfig::default()
+        });
+        assert_eq!(legacy_cfg.folders[0].filter_mode, FolderFilterMode::Include);
+        assert_eq!(legacy_cfg.folders[0].filter_rules, vec!["subA/", "subB/"]);
+        assert!(legacy_cfg.folders[0].include_subdirs.is_empty());
+
+        // 2. 构建深层目录与根目录文件，实测真实 rclone 多层白名单 + 多层黑名单
+        let root = scratch_dir("multilevel_filter_e2e");
+        let _ = fs::remove_dir_all(&root);
+        let src_dir = root.join("workspace");
+        let remote_wl = root.join("remote_wl");
+        let remote_bl = root.join("remote_bl");
+        for d in [
+            src_dir.join("deep").join("keep"),
+            src_dir.join("deep").join("skip"),
+            src_dir.join("other"),
+            remote_wl.clone(),
+            remote_bl.clone(),
+        ] {
+            fs::create_dir_all(d).unwrap();
+        }
+        let _guard = CleanupGuard {
+            children: vec![],
+            root: root.clone(),
+        };
+
+        fs::write(src_dir.join("root_keep.txt"), "RK").unwrap();
+        fs::write(src_dir.join("root_skip.txt"), "RS").unwrap();
+        fs::write(src_dir.join("deep/keep/ok.txt"), "DK").unwrap();
+        fs::write(src_dir.join("deep/skip/no.txt"), "DS").unwrap();
+        fs::write(src_dir.join("other/misc.txt"), "OM").unwrap();
+
+        let wl_target = CloudTarget {
+            id: "wl_tgt".into(),
+            name: "白名单盘".into(),
+            enabled: true,
+            protocol: "local".into(),
+            remote_dir: remote_wl.display().to_string(),
+            ..CloudTarget::default()
+        };
+        let wl_folder = SyncFolder {
+            id: "wl_f".into(),
+            name: "WorkWL".into(),
+            local_dir: src_dir.display().to_string(),
+            remote_subdir: "WorkWL".into(),
+            enabled: true,
+            filter_mode: FolderFilterMode::Include,
+            filter_rules: vec!["deep/keep/".into(), "root_keep.txt".into()],
+            ..SyncFolder::default()
+        };
+        let wl_cfg = AppConfig {
+            crypt_enabled: false,
+            folders: vec![wl_folder.clone()],
+            targets: vec![wl_target.clone()],
+            ..AppConfig::default()
+        };
+        let job_ctrl = Arc::new(ActiveJobControl::default());
+        let rec_wl = run_sync_with_progress(&wl_cfg, &wl_folder, &wl_target, "多层白名单", job_ctrl.clone(), |_| {}).await;
+        assert_eq!(rec_wl.status, "success", "{rec_wl:?}");
+        let wl_base = remote_wl.join("sync").join("WorkWL");
+        assert!(wl_base.join("deep/keep/ok.txt").is_file(), "nested whitelisted dir must sync");
+        assert!(wl_base.join("root_keep.txt").is_file(), "whitelisted root file must sync");
+        assert!(!wl_base.join("deep/skip/no.txt").exists(), "sibling non-whitelisted dir must NOT sync");
+        assert!(!wl_base.join("root_skip.txt").exists(), "non-whitelisted root file must NOT sync");
+        assert!(!wl_base.join("other/misc.txt").exists(), "unrelated dir must NOT sync");
+
+        // 3. 黑名单模式：排除 deep/skip/ 与 root_skip.txt，其余全部同步
+        let bl_target = CloudTarget {
+            id: "bl_tgt".into(),
+            name: "黑名单盘".into(),
+            enabled: true,
+            protocol: "local".into(),
+            remote_dir: remote_bl.display().to_string(),
+            ..CloudTarget::default()
+        };
+        let bl_folder = SyncFolder {
+            id: "bl_f".into(),
+            name: "WorkBL".into(),
+            local_dir: src_dir.display().to_string(),
+            remote_subdir: "WorkBL".into(),
+            enabled: true,
+            filter_mode: FolderFilterMode::Exclude,
+            filter_rules: vec!["deep/skip/".into(), "root_skip.txt".into()],
+            ..SyncFolder::default()
+        };
+        let bl_cfg = AppConfig {
+            crypt_enabled: false,
+            folders: vec![bl_folder.clone()],
+            targets: vec![bl_target.clone()],
+            ..AppConfig::default()
+        };
+        let rec_bl = run_sync_with_progress(&bl_cfg, &bl_folder, &bl_target, "多层黑名单", job_ctrl.clone(), |_| {}).await;
+        assert_eq!(rec_bl.status, "success", "{rec_bl:?}");
+        let bl_base = remote_bl.join("sync").join("WorkBL");
+        assert!(bl_base.join("deep/keep/ok.txt").is_file(), "non-excluded nested dir must sync");
+        assert!(bl_base.join("root_keep.txt").is_file(), "non-excluded root file must sync");
+        assert!(bl_base.join("other/misc.txt").is_file(), "other dir must sync");
+        assert!(!bl_base.join("deep/skip/no.txt").exists(), "blacklisted nested dir must NOT sync");
+        assert!(!bl_base.join("root_skip.txt").exists(), "blacklisted root file must NOT sync");
+
+        // 4. 统一路径匹配函数校验
+        let rules = vec!["deep/skip/".to_string(), "root_skip.txt".to_string()];
+        assert!(!SyncFolder::matches_filter_parts(FolderFilterMode::Exclude, &rules, "deep/skip/no.txt", false, false));
+        assert!(!SyncFolder::matches_filter_parts(FolderFilterMode::Exclude, &rules, "root_skip.txt", false, false));
+        assert!(SyncFolder::matches_filter_parts(FolderFilterMode::Exclude, &rules, "deep/keep/ok.txt", false, false));
+        assert!(SyncFolder::matches_filter_parts(FolderFilterMode::Include, &rules, "deep/skip/no.txt", false, false));
+        assert!(!SyncFolder::matches_filter_parts(FolderFilterMode::Include, &rules, "deep/keep/ok.txt", false, false));
+    }
+
+    #[tokio::test]
+    async fn pull_only_download_sync_and_mirror_safety() {
+        let root = scratch_dir("pull_only_e2e");
+        let _ = fs::remove_dir_all(&root);
+        let seed_dir = root.join("seed");
+        let remote_disk = root.join("remote");
+        let pull_dir = root.join("local_pull");
+        for d in [
+            seed_dir.join("docs"),
+            seed_dir.join("tmp"),
+            remote_disk.clone(),
+            pull_dir.clone(),
+        ] {
+            fs::create_dir_all(d).unwrap();
+        }
+        let _guard = CleanupGuard {
+            children: vec![],
+            root: root.clone(),
+        };
+
+        fs::write(seed_dir.join("docs/guide.md"), "CLOUD_V1").unwrap();
+        fs::write(seed_dir.join("tmp/skip.log"), "TEMP_LOG").unwrap();
+
+        let target = CloudTarget {
+            id: "pull_src".into(),
+            name: "源云盘".into(),
+            enabled: true,
+            protocol: "local".into(),
+            remote_dir: remote_disk.display().to_string(),
+            sync_deletions: true,
+            ..CloudTarget::default()
+        };
+        let upload_seed_folder = SyncFolder {
+            id: "seed_f".into(),
+            name: "Seed".into(),
+            local_dir: seed_dir.display().to_string(),
+            remote_subdir: "SharedDocs".into(),
+            enabled: true,
+            ..SyncFolder::default()
+        };
+        let mut cfg = AppConfig {
+            crypt_enabled: true,
+            crypt_password: "PullOnlyKey#2026".into(),
+            crypt_salt: "PullOnlySalt#2026".into(),
+            folders: vec![upload_seed_folder.clone()],
+            targets: vec![target.clone()],
+            ..AppConfig::default()
+        };
+        let job_ctrl = Arc::new(ActiveJobControl::default());
+
+        // 1. 先上传加密内容到云端 sync/SharedDocs
+        let rec_seed = run_sync_with_progress(&cfg, &upload_seed_folder, &target, "初始化云端", job_ctrl.clone(), |_| {}).await;
+        assert_eq!(rec_seed.status, "success", "{rec_seed:?}");
+
+        // 2. 在本地拉取目录放一个本地独有文件，默认 pull_delete_local=false + 黑名单排除 tmp/
+        fs::write(pull_dir.join("local_only.txt"), "KEEP_ME").unwrap();
+        let mut pull_folder = SyncFolder {
+            id: "pull_f".into(),
+            name: "只读拉取".into(),
+            local_dir: pull_dir.display().to_string(),
+            remote_subdir: "SharedDocs".into(),
+            enabled: true,
+            sync_direction: FolderSyncDirection::Download,
+            pull_source_target_id: Some(target.id.clone()),
+            pull_delete_local: false,
+            filter_mode: FolderFilterMode::Exclude,
+            filter_rules: vec!["tmp/".into()],
+            ..SyncFolder::default()
+        };
+        cfg.folders = vec![pull_folder.clone()];
+
+        let rec_safe = run_sync_with_progress(&cfg, &pull_folder, &target, "单向安全拉取", job_ctrl.clone(), |_| {}).await;
+        assert_eq!(rec_safe.status, "success", "{rec_safe:?}");
+        assert_eq!(rec_safe.mode, "仅拉取更新 (云端→本地)");
+        assert_eq!(fs::read_to_string(pull_dir.join("docs/guide.md")).unwrap(), "CLOUD_V1");
+        assert!(!pull_dir.join("tmp/skip.log").exists(), "blacklisted dir must not be pulled");
+        assert_eq!(
+            fs::read_to_string(pull_dir.join("local_only.txt")).unwrap(),
+            "KEEP_ME",
+            "safe pull must preserve local-only files"
+        );
+        // 云端不应出现 local_only.txt（验证绝不反向写入云端）
+        let cloud_items = browse_cloud_dir(&cfg, &target, CloudArea::Sync, "SharedDocs").await.unwrap();
+        assert!(
+            !cloud_items.iter().any(|i| i.name == "local_only.txt"),
+            "pull-only folder must NEVER upload local files to cloud"
+        );
+
+        // 3. 开启严格镜像拉取 (pull_delete_local = true)：本地多余文件应被清理
+        pull_folder.pull_delete_local = true;
+        cfg.folders = vec![pull_folder.clone()];
+        let rec_mirror = run_sync_with_progress(&cfg, &pull_folder, &target, "单向镜像拉取", job_ctrl.clone(), |_| {}).await;
+        assert_eq!(rec_mirror.status, "success", "{rec_mirror:?}");
+        assert_eq!(rec_mirror.mode, "仅拉取镜像 (云端→本地)");
+        assert!(pull_dir.join("docs/guide.md").is_file());
+        assert!(!pull_dir.join("local_only.txt").exists(), "strict mirror pull must delete local-only files");
+    }
+
+    #[tokio::test]
+    async fn cli_and_ipc_roundtrip_with_secret_redaction_and_url_guard() {
+        // 1. 外部文档链接安全白名单校验
+        assert!(validate_allowed_external_url("https://rclone.org/onedrive/").is_ok());
+        assert!(validate_allowed_external_url("https://helloworldgithub114.github.io/RcloneFlash/guide/").is_ok());
+        assert!(validate_allowed_external_url("https://github.com/HelloWorldGitHub114/RcloneFlash/issues").is_ok());
+        assert!(validate_allowed_external_url("http://rclone.org/").is_err());
+        assert!(validate_allowed_external_url("file:///C:/Windows/System32/calc.exe").is_err());
+        assert!(validate_allowed_external_url("https://evil.example.com/phish").is_err());
+
+        // 2. 启动真实本地回环 IPC 服务 + SyncCoordinator，测试 CLI/IPC 全套读写、密钥脱敏与实盘同步
+        let root = scratch_dir("cli_ipc_roundtrip");
+        let _ = fs::remove_dir_all(&root);
+        let data_dir = root.join("data");
+        let local_src = root.join("src");
+        let local_dst = root.join("dst");
+        for d in [&data_dir, &local_src, &local_dst] {
+            fs::create_dir_all(d).unwrap();
+        }
+        fs::write(local_src.join("keep.txt"), "CLI_OK").unwrap();
+        fs::write(local_src.join("ignore.tmp"), "CLI_SKIP").unwrap();
+        let _guard = CleanupGuard {
+            children: vec![],
+            root: root.clone(),
+        };
+
+        let (ev_tx, _ev_rx) = mpsc::unbounded_channel::<EngineEvent>();
+        let initial_cfg = AppConfig {
+            crypt_enabled: false,
+            watch_enabled: false,
+            ..AppConfig::default()
+        };
+        let coord = SyncCoordinator::new(data_dir.clone(), initial_cfg, ev_tx);
+        let changed_flag = Arc::new(AtomicBool::new(false));
+        let flag_clone = changed_flag.clone();
+        let ipc_guard = start_ipc_server(coord.clone(), move |_| {
+            flag_clone.store(true, Ordering::SeqCst);
+        })
+        .await
+        .expect("ipc server must start");
+        assert!(data_dir.join("ipc.json").is_file(), "ipc.json must exist while server is active");
+
+        // status
+        let st = try_call_running_instance(&data_dir, "status", serde_json::json!({}))
+            .await
+            .unwrap()
+            .expect("ipc status must connect");
+        assert_eq!(st["mode"], serde_json::json!("ipc_running_instance"));
+
+        // target.add (带敏感密码字段) + target.list 检查密码彻底脱敏
+        let added_t = try_call_running_instance(
+            &data_dir,
+            "target.add",
+            serde_json::json!({
+                "name": "测试本地盘",
+                "protocol": "local",
+                "remote_dir": local_dst.display().to_string(),
+                "options": { "pass": "SUPER_SECRET_PASSWORD_123" }
+            }),
+        )
+        .await
+        .unwrap()
+        .expect("target.add must succeed");
+        let target_id = added_t["target"]["id"].as_str().unwrap().to_string();
+        assert!(changed_flag.load(Ordering::SeqCst), "config change callback must fire");
+
+        let list_t = try_call_running_instance(&data_dir, "target.list", serde_json::json!({}))
+            .await
+            .unwrap()
+            .expect("target.list must succeed");
+        let dumped = serde_json::to_string(&list_t).unwrap();
+        assert!(!dumped.contains("SUPER_SECRET_PASSWORD_123"), "secrets must NEVER leak via CLI/IPC");
+        assert_eq!(list_t["targets"][0]["options"]["pass"], serde_json::json!("***"));
+
+        // folder.add + folder.set_filter (黑名单排除 ignore.tmp)
+        let added_f = try_call_running_instance(
+            &data_dir,
+            "folder.add",
+            serde_json::json!({
+                "name": "CLI目录",
+                "local_dir": local_src.display().to_string(),
+                "remote_subdir": "CliData",
+                "direction": "upload",
+                "filter_mode": "exclude",
+                "filter_rules": ["ignore.tmp"]
+            }),
+        )
+        .await
+        .unwrap()
+        .expect("folder.add must succeed");
+        let folder_id = added_f["folder"]["id"].as_str().unwrap().to_string();
+        assert!(!folder_id.is_empty());
+
+        // sync via IPC
+        let sync_res = try_call_running_instance(
+            &data_dir,
+            "sync",
+            serde_json::json!({ "target": target_id }),
+        )
+        .await
+        .unwrap()
+        .expect("ipc sync must succeed");
+        assert_eq!(sync_res["all_ok"], serde_json::json!(true), "{sync_res:?}");
+        assert!(local_dst.join("sync/CliData/keep.txt").is_file());
+        assert!(!local_dst.join("sync/CliData/ignore.tmp").exists());
+
+        // 退出销毁 IPC 服务后，ipc.json 应被干净清理
+        drop(ipc_guard);
+        assert!(!data_dir.join("ipc.json").exists(), "ipc.json must be removed on drop");
+        coord.shutdown();
+    }
+
+    #[tokio::test]
+    async fn unified_bisync_folder_auxiliary_backup_and_legacy_migration() {
+        // 1. 旧版全局 bisync_enabled + bisync_target_id 自动平滑迁移到文件夹级三合一方向（含冷备辅助盘）
+        let root = scratch_dir("unified_bisync_e2e");
+        let _ = fs::remove_dir_all(&root);
+        let local_a = root.join("local_a");
+        let primary_disk = root.join("primary_disk");
+        let cold_disk = root.join("cold_disk");
+        let data_dir = root.join("data");
+        for d in [&local_a, &primary_disk, &cold_disk, &data_dir] {
+            fs::create_dir_all(d).unwrap();
+        }
+        let _guard = CleanupGuard {
+            children: vec![],
+            root: root.clone(),
+        };
+
+        let legacy_cfg = normalize_config(AppConfig {
+            crypt_enabled: false,
+            bisync_enabled: true,
+            bisync_target_id: Some("t_pri".into()),
+            bisync_auto: true,
+            targets: vec![
+                CloudTarget {
+                    id: "t_pri".into(),
+                    name: "双向主盘".into(),
+                    enabled: true,
+                    protocol: "local".into(),
+                    remote_dir: primary_disk.display().to_string(),
+                    ..CloudTarget::default()
+                },
+                CloudTarget {
+                    id: "t_cold".into(),
+                    name: "冷备硬盘".into(),
+                    enabled: true,
+                    protocol: "local".into(),
+                    remote_dir: cold_disk.display().to_string(),
+                    ..CloudTarget::default()
+                },
+            ],
+            folders: vec![SyncFolder {
+                id: "f_notes".into(),
+                name: "工作笔记".into(),
+                local_dir: local_a.display().to_string(),
+                remote_subdir: "Notes".into(),
+                enabled: true,
+                target_ids: vec![], // 旧版「全部目标」
+                ..SyncFolder::default()
+            }],
+            ..AppConfig::default()
+        });
+        assert!(!legacy_cfg.bisync_enabled);
+        assert!(legacy_cfg.bisync_target_id.is_none());
+        assert_eq!(legacy_cfg.folders[0].sync_direction, FolderSyncDirection::Bisync);
+        assert_eq!(legacy_cfg.folders[0].bisync_target_id.as_deref(), Some("t_pri"));
+        assert_eq!(legacy_cfg.folders[0].target_ids, vec!["t_cold"]);
+
+        // 2. 校验统一调度队列：先主盘双向 (is_bisync=true)，再辅助盘单向冷备 (is_bisync=false)
+        let queue = build_sync_queue(&legacy_cfg, None, None, false);
+        assert_eq!(queue.len(), 2);
+        assert_eq!(queue[0].1.id, "t_pri");
+        assert!(queue[0].2, "primary target must run as bisync");
+        assert_eq!(queue[1].1.id, "t_cold");
+        assert!(!queue[1].2, "auxiliary target must run as one-way backup");
+
+        // 3. 实盘运行：主盘上有远端文件，本地有本地文件，一次统一同步应完成双向合并 + 完整冷备到第二盘
+        fs::create_dir_all(primary_disk.join("sync/Notes")).unwrap();
+        fs::write(primary_disk.join("sync/Notes/from_cloud.txt"), "CLOUD_NOTE").unwrap();
+        fs::write(local_a.join("from_local.txt"), "LOCAL_NOTE").unwrap();
+
+        let (ev_tx, _ev_rx) = mpsc::unbounded_channel::<EngineEvent>();
+        let coord = SyncCoordinator::new(data_dir.clone(), legacy_cfg, ev_tx);
+        let records = coord
+            .run_batch_sync_and_wait("统一三合一同步".into(), None, None, false)
+            .await
+            .expect("unified bisync + cold backup must succeed");
+        assert_eq!(records.len(), 2, "{records:?}");
+        assert!(records.iter().all(|r| r.status == "success"), "{records:?}");
+        assert_eq!(fs::read_to_string(local_a.join("from_cloud.txt")).unwrap(), "CLOUD_NOTE");
+        assert_eq!(fs::read_to_string(primary_disk.join("sync/Notes/from_local.txt")).unwrap(), "LOCAL_NOTE");
+        assert_eq!(fs::read_to_string(cold_disk.join("sync/Notes/from_local.txt")).unwrap(), "LOCAL_NOTE");
+        assert_eq!(fs::read_to_string(cold_disk.join("sync/Notes/from_cloud.txt")).unwrap(), "CLOUD_NOTE");
+        coord.shutdown();
     }
 }

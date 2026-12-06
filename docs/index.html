@@ -20,15 +20,15 @@
       <a class="brand" href="#top">
         <img class="brand-icon" src="./assets/icon.png" alt="RcloneFlash" width="28" height="28" />
         <span class="brand-name">RcloneFlash</span>
-        <span id="nav-version" class="ver-chip">v2.3.0</span>
+        <span id="nav-version" class="ver-chip">v2.4.0</span>
       </a>
 
       <div class="nav-links">
         <a href="#bento">核心玩法</a>
         <a href="#memory">有多轻巧</a>
         <a href="#security">安全说明</a>
-        <a href="#compare">对比与上手</a>
         <a href="#faq">常见疑问</a>
+        <a href="./guide/">新手指南</a>
       </div>
 
       <div class="nav-right">
@@ -64,12 +64,12 @@
         </div>
 
         <h1 class="hero-headline">
-          <span class="line-reveal"><span>自动备份到多个网盘，</span></span>
-          <span class="line-reveal delay-1"><span class="shimmer-word">还能套上加密保险箱。</span></span>
+          <span class="line-reveal"><span>连接你的网盘与硬盘，</span></span>
+          <span class="line-reveal delay-1"><span class="shimmer-word">自动同步、多盘备份、加密存储。</span></span>
         </h1>
 
         <p class="hero-sub reveal delay-2">
-          仅 <strong>4.6 MB</strong>、绿色免安装的 Windows 小工具，连接你已有的坚果云、OneDrive、Google Drive、NAS 或移动硬盘。<strong>自动多盘备份与加密上传可分开用、也能一起开</strong>——改完文件自动同步防丢，开加密连网盘都看不懂，删错随时找回旧版。
+          仅 <strong>4.9 MB</strong>、绿色免安装的 Windows 桌面工具，连接你已有的坚果云、123 云盘、OneDrive、Google Drive、NAS 或移动硬盘。<strong>单向备份、双向同步、云端拉取与独立加密云盘自由组合</strong>——改完文件自动同步防丢，开加密连网盘都看不懂，删错随时找回旧版。
         </p>
 
         <!-- 实时加密互动预览台 -->
@@ -123,28 +123,28 @@
 
         <!-- 流光边框下载区 -->
         <div id="download" class="cta-row reveal delay-3">
-          <a id="dl-portable" class="btn-shimmer" href="https://github.com/HelloWorldGitHub114/RcloneFlash/releases/download/v2.3.0/RcloneFlash-v2.3.0-win64-portable.zip">
+          <a id="dl-portable" class="btn-shimmer" href="https://github.com/HelloWorldGitHub114/RcloneFlash/releases/download/v2.4.0/RcloneFlash-v2.4.0-win64-portable.zip">
             <span class="btn-shimmer-inner">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
                 <polyline points="7 10 12 15 17 10"></polyline>
                 <line x1="12" y1="15" x2="12" y2="3"></line>
               </svg>
-              <span>下载开箱即用版</span>
-              <span id="dl-portable-meta" class="cta-badge">新手直接点这个 · 30.2 MB</span>
+              <span>下载完整版</span>
+              <span id="dl-portable-meta" class="cta-badge">含 rclone · 推荐 · 30.4 MB</span>
             </span>
           </a>
 
-          <a id="dl-pure" class="btn-glass" href="https://github.com/HelloWorldGitHub114/RcloneFlash/releases/download/v2.3.0/RcloneFlash-v2.3.0-win64-pure.zip">
+          <a id="dl-pure" class="btn-glass" href="https://github.com/HelloWorldGitHub114/RcloneFlash/releases/download/v2.4.0/RcloneFlash-v2.4.0-win64-pure.zip">
             <span>极简单文件版</span>
-            <span id="dl-pure-meta" class="cta-badge muted">已有 rclone 可选 · 2.0 MB</span>
+            <span id="dl-pure-meta" class="cta-badge muted">已有 rclone 可选 · 2.1 MB</span>
           </a>
         </div>
 
         <div class="hero-footnote reveal delay-3">
           <span>解压即用、不用安装（支持 Windows 10 / 11）</span>
           <span class="sep">/</span>
-          <a id="release-link" href="https://github.com/HelloWorldGitHub114/RcloneFlash/releases/tag/v2.3.0" target="_blank" rel="noopener noreferrer">查看版本记录与校验码</a>
+          <a id="release-link" href="https://github.com/HelloWorldGitHub114/RcloneFlash/releases/tag/v2.4.0" target="_blank" rel="noopener noreferrer">查看版本记录与校验码</a>
           <span class="sep">/</span>
           <a href="#build">Linux 源码编译</a>
         </div>
@@ -156,11 +156,11 @@
             <div class="stage-topbar">
               <div class="stage-brand">
                 <img src="./assets/icon.png" alt="" width="16" height="16" />
-                <span>RcloneFlash v2.3.0</span>
+                <span>RcloneFlash v2.4.0</span>
                 <span class="stage-pill">实机界面截图</span>
               </div>
               <div class="stage-controls">
-                <span class="stage-stat">主程序仅 4.6 MB</span>
+                <span class="stage-stat">主程序仅 4.9 MB</span>
                 <span class="stage-stat">主页 / 云盘 / 设置 / 指南</span>
                 <div class="seg-switch" role="tablist" aria-label="切换预览界面主题">
                   <button id="preview-btn-dark" class="seg-btn active" type="button" role="tab" aria-selected="true">暗夜</button>
@@ -169,8 +169,8 @@
               </div>
             </div>
             <div class="stage-screen">
-              <img id="preview-img-dark" class="stage-img active" src="./assets/preview-dark.png" alt="RcloneFlash 暗夜模式实机界面：展示同步文件夹、网盘管理与快捷操作" width="1164" height="798" />
-              <img id="preview-img-light" class="stage-img" src="./assets/preview-light.png" alt="RcloneFlash 昼白模式实机界面：展示同步文件夹、网盘管理与快捷操作" width="1164" height="798" loading="lazy" />
+              <img id="preview-img-dark" class="stage-img active" src="./assets/preview-dark.png" alt="RcloneFlash 暗夜模式实机界面：展示同步文件夹、网盘管理与快捷操作" width="1040" height="945" />
+              <img id="preview-img-light" class="stage-img" src="./assets/preview-light.png" alt="RcloneFlash 昼白模式实机界面：展示同步文件夹、网盘管理与快捷操作" width="1040" height="945" loading="lazy" />
             </div>
           </div>
         </div>
@@ -181,7 +181,6 @@
     <section id="bento" class="section">
       <div class="container">
         <div class="section-header reveal">
-          <span class="kicker">自动备份 × 加密云盘，分开用一起用都行</span>
           <h2>按你自己的习惯来，省心又不怕丢文件</h2>
         </div>
 
@@ -190,8 +189,8 @@
           <article class="bento-card span-7 spotlight-card reveal">
             <div class="bento-top">
               <span class="bento-tag">想备哪儿就备哪儿</span>
-              <h3>多个文件夹各自同步，也能只挑里面几个子文件夹</h3>
-              <p>论文、笔记、软件数据分散在不同盘里？全都能一起管，还能只勾选里面要备份的几个子文件夹（顺手跳过日志和缓存），每个文件夹可自由指定传到哪几个网盘。</p>
+              <h3>多个文件夹各自同步，支持多层白名单与黑名单</h3>
+              <p>论文、笔记、软件数据分散在不同盘里？全都能统一管理，内置目录树浏览器直接勾选只同步哪些子目录（白名单）或跳过哪些缓存文件（黑名单），每个文件夹可独立设置同步方向与目标网盘。</p>
             </div>
 
             <div class="route-viz" id="route-viz">
@@ -278,12 +277,12 @@
             </div>
           </article>
 
-          <!-- 7列宽卡：四种备份方式模拟器 -->
+          <!-- 7列宽卡：五种同步策略模拟器 -->
           <article class="bento-card span-7 spotlight-card reveal">
             <div class="bento-top">
-              <span class="bento-tag">四种备份方式随你挑 · 也能直接当加密云盘</span>
-              <h3>省空间、怕误删、还是两台电脑互相改，点一下就看懂</h3>
-              <p>点下面四种方式，看看你电脑上新增、修改或删掉文件后，网盘里会发生什么；不想同步本地文件夹，也能直接进顶栏「云盘」手动传私密文件。</p>
+              <span class="bento-tag">五种同步策略随你挑 · 也能直接当加密云盘</span>
+              <h3>单向备份、双向合并还是云端拉取，点一下就看懂</h3>
+              <p>点下面五种方式，看看文件发生改动后电脑与网盘分别怎么变化；不想同步本地文件夹，也能直接进顶栏「云盘」手动传私密文件。</p>
             </div>
 
             <div class="mode-sim">
@@ -292,6 +291,7 @@
                 <button class="mode-pill" type="button" data-mode="mirror">完全镜像</button>
                 <button class="mode-pill" type="button" data-mode="copy">只传不删</button>
                 <button class="mode-pill" type="button" data-mode="bisync">两台电脑双向同步</button>
+                <button class="mode-pill" type="button" data-mode="pull">云端单向拉取</button>
               </div>
 
               <div class="mode-stage">
@@ -336,7 +336,7 @@
               <span class="proto-pill">Google Drive</span>
               <span class="proto-pill">本地 / 移动硬盘</span>
               <span class="proto-pill">WebDAV</span>
-              <span class="proto-pill">Alist 挂载网盘</span>
+              <span class="proto-pill">OpenList / AList</span>
               <span class="proto-pill">阿里云 OSS</span>
               <span class="proto-pill">腾讯云 COS</span>
               <span class="proto-pill">Cloudflare R2</span>
@@ -351,7 +351,7 @@
               <span class="proto-pill" aria-hidden="true">Google Drive</span>
               <span class="proto-pill" aria-hidden="true">本地 / 移动硬盘</span>
               <span class="proto-pill" aria-hidden="true">WebDAV</span>
-              <span class="proto-pill" aria-hidden="true">Alist 挂载网盘</span>
+              <span class="proto-pill" aria-hidden="true">OpenList / AList</span>
               <span class="proto-pill" aria-hidden="true">阿里云 OSS</span>
               <span class="proto-pill" aria-hidden="true">腾讯云 COS</span>
               <span class="proto-pill" aria-hidden="true">Cloudflare R2</span>
@@ -400,7 +400,7 @@
         <div class="section-header reveal">
           <span class="kicker">省内存 · 挂后台几乎没存在感</span>
           <h2>打开顺手操作，关窗不占内存</h2>
-          <p>很多软件点右上角关闭其实只是藏起来，后台照样吃掉几百 MB 内存。RcloneFlash 关窗缩进右下角托盘时，会把界面进程直接彻底关掉，只留一个极轻的小程序盯着文件变化：</p>
+          <p>不少基于网页内核（Electron / WebView）的桌面客户端点关闭缩进托盘时只是隐藏窗口，界面进程仍常驻后台。RcloneFlash 缩进托盘后会直接销毁窗口进程，后台只保留原生主程序负责监听文件变动和定时同步：</p>
         </div>
 
         <div class="lifecycle-shell spotlight-card reveal" id="rf-lifecycle">
@@ -457,7 +457,7 @@
 
             <div class="lifecycle-aside">
               <div class="lc-state-pill" id="lc-state-pill">当前：打开窗口正常使用</div>
-              <h3 id="lc-title">借用系统自带组件，安装包瘦身到 4.6 MB</h3>
+              <h3 id="lc-title">借用系统自带组件，单文件主程序仅 4.9 MB</h3>
               <p id="lc-desc">打开窗口设置网盘或翻看云盘文件时，软件直接调用 Windows 自带的界面组件运行，不像常见桌面软件那样动辄捆绑上百 MB 的内置浏览器。</p>
               <div class="lc-code-hint" id="lc-code-hint">
                 <code>技术参数：staticVCRuntime + WebView2LoaderStatic · 0 外挂 DLL</code>
@@ -469,9 +469,9 @@
         <!-- 3 项可验证的客观实测指标 -->
         <div class="facts-strip reveal">
           <div class="fact-card spotlight-card">
-            <div class="fact-val mono">4.61 MB</div>
+            <div class="fact-val mono">4.93 MB</div>
             <div class="fact-title">主程序比一张照片还小</div>
-            <div class="fact-sub">Windows 实测体积仅 <code>4,831,744</code> 字节，放进任意文件夹双击即开</div>
+            <div class="fact-sub">Windows 实测体积仅 <code>5,166,592</code> 字节，放进任意文件夹双击即开</div>
           </div>
           <div class="fact-card spotlight-card">
             <div class="fact-val mono">0 个</div>
@@ -491,7 +491,6 @@
     <section id="security" class="section">
       <div class="container">
         <div class="section-header reveal">
-          <span class="kicker">安全与隐私</span>
           <h2>文件本机先锁好，钥匙只留你手里</h2>
         </div>
 
@@ -542,8 +541,8 @@
               <button class="layer-item" type="button" data-layer="4">
                 <span class="layer-idx">04</span>
                 <div>
-                  <strong>纯单机离线，以后不用软件也能取回</strong>
-                  <p>不连作者服务器、不收集任何使用数据；设置里能一键复制恢复说明，以后就算不用这软件也能自己解密拿回全部文件。</p>
+                  <strong>脱离软件也能独立取回数据</strong>
+                  <p>云端采用标准开源 <code>rclone crypt</code> 格式；设置里可一键复制恢复说明，以后就算不用本软件也能用原版 rclone 自己解密取回全部文件。</p>
                 </div>
               </button>
             </div>
@@ -571,28 +570,28 @@
               <div class="boundary-item">
                 <span class="layer-idx warn">01</span>
                 <div>
-                  <h4>你电脑里的原文件保持不加密</h4>
+                  <h3>你电脑里的原文件保持不加密</h3>
                   <p>为了让你能像平时一样用 Word、看图软件直接打开修改，本地文件夹保持正常原样。担心笔记本丢了被拆硬盘的话，建议开系统自带的 BitLocker。</p>
                 </div>
               </div>
               <div class="boundary-item">
                 <span class="layer-idx warn">02</span>
                 <div>
-                  <h4>防不住电脑本身中木马</h4>
+                  <h3>防不住电脑本身中木马</h3>
                   <p>本地密码锁防的是别人把文件夹拷走；如果电脑本身中了和你当前账户同权限的病毒，病毒照样能读你电脑里的文件。</p>
                 </div>
               </div>
               <div class="boundary-item">
                 <span class="layer-idx warn">03</span>
                 <div>
-                  <h4>主密码丢了谁都找不回</h4>
+                  <h3>主密码丢了谁都找不回</h3>
                   <p>密码从不传给任何服务器，所以没有「找回密码」功能。<strong>设完加密密码一定要顺手存好恢复说明，忘了的话网盘里的密文谁都解不开</strong>。</p>
                 </div>
               </div>
               <div class="boundary-item">
                 <span class="layer-idx warn">04</span>
                 <div>
-                  <h4>填网盘地址尽量选 https 开头</h4>
+                  <h3>填网盘地址尽量选 https 开头</h3>
                   <p>开了加密后网盘看不到文件内容，但登录网盘的账号密码还是要发给网盘服务器，填写自建或 WebDAV 地址时请确认是 <code>https://</code> 开头。</p>
                 </div>
               </div>
@@ -606,7 +605,6 @@
     <section id="compare" class="section">
       <div class="container">
         <div class="section-header reveal">
-          <span class="kicker">对比与上手</span>
           <h2>和常见做法比一比，3 步就能用起来</h2>
         </div>
 
@@ -634,7 +632,7 @@
                 <td class="col-rf"><span class="chk">✓</span> 关窗直接释放界面，挂后台几乎不占内存</td>
                 <td>开机常驻一堆进程，还爱弹广告</td>
                 <td>没有现成可视化自动监听</td>
-                <td>关窗只是藏起来，常驻吃几百 MB</td>
+                <td>仅隐藏窗口进托盘，界面进程常驻内存</td>
               </tr>
               <tr>
                 <td>多网盘与灵活玩法</td>
@@ -665,19 +663,24 @@
         <div class="steps-wrap reveal">
           <div class="step-pill-card spotlight-card">
             <span class="step-n">第 1 步</span>
-            <h4>连上你自己的网盘或移动硬盘</h4>
-            <p>打开软件点「+ 添加存储目标」，选常用的坚果云、OneDrive、Google Drive、NAS 或直接选移动硬盘，跟着中文提示登录测通就行。</p>
+            <h3>连上你自己的网盘或移动硬盘</h3>
+            <p>打开软件点「+ 添加存储目标」，选常用的坚果云、123 云盘、OneDrive、Google Drive、NAS、OpenList 或移动硬盘，跟着中文提示登录测通就行。</p>
           </div>
           <div class="step-pill-card spotlight-card">
             <span class="step-n">第 2 步（可选）</span>
-            <h4>想要加密？一键生成密码并存好</h4>
+            <h3>想要加密？一键生成密码并存好</h3>
             <p>只想普通自动备份可以直接跳过；想让网盘看不懂你的文件，去「设置」一键生成加密主密码，顺手点「复制恢复说明」存到手机备忘录。</p>
           </div>
           <div class="step-pill-card spotlight-card">
             <span class="step-n">第 3 步</span>
-            <h4>选好备份文件夹，或直接拖文件上传</h4>
-            <p>想自动备份就点「+ 添加文件夹」选好电脑目录（也能只挑其中几个子目录）；不想同步目录，直接进顶栏「云盘」就能当私密加密网盘传文件。</p>
+            <h3>选好同步文件夹，或直接拖文件上传</h3>
+            <p>想自动同步就点「+ 添加文件夹」选目录，在同一页面自由选单向备份、双向同步或仅从云端拉取，并支持多层白名单/黑名单筛选；不想同步目录，直接进顶栏「云盘」就能当私密加密网盘传文件。</p>
           </div>
+        </div>
+        <div class="guide-entry-row reveal">
+          <a class="btn-glass" href="./guide/">
+            <span>不知道选哪个网盘或协议？查看完整新手图文指南（含 5 大类网盘图鉴）→</span>
+          </a>
         </div>
 
         <!-- 常见疑问（单列全宽手风琴，展开不留空洞） -->
@@ -696,8 +699,8 @@
               <p>完全可以，两个功能互不绑死。只想自动备份到多个网盘和硬盘的话，不设加密密码就能直接用；不想同步电脑文件夹、只想把私密照片或证件照加密存到网盘，直接点顶栏「云盘 → 独立仓库」拖拽上传下载即可；两个一起开就是全自动加密备份。</p>
             </details>
             <details class="faq-item">
-              <summary><span class="faq-q">「开箱即用版」和「极简单文件版」，普通人该下哪一个？</span></summary>
-              <p>绝大多数人直接下左边的<strong>开箱即用版</strong>就行，里面已经打包好了底层干活的 <code>rclone</code> 组件，解压后双击即可使用；只有平时自己已经装过 <code>rclone</code>（建议 <code>v1.67+</code>）的老手，才需要下右边仅约 2 MB 压缩包的极简单文件版。</p>
+              <summary><span class="faq-q">「完整版」和「极简单文件版」，普通人该下哪一个？</span></summary>
+              <p>绝大多数人直接下左边的<strong>完整版</strong>就行，里面已经打包好了底层干活的 <code>rclone</code> 组件，解压后双击即可使用；只有平时自己已经装过 <code>rclone</code>（建议 <code>v1.67+</code>）的老手，才需要下右边仅约 2.1 MB 压缩包的极简单文件版。</p>
             </details>
             <details class="faq-item">
               <summary><span class="faq-q">为什么网盘里会出现 <code>sync/</code>、<code>storage/</code>、<code>history/</code> 三个文件夹？</span></summary>
@@ -705,7 +708,7 @@
             </details>
             <details class="faq-item">
               <summary><span class="faq-q">改坏或删错了文件怎么找回？只想同步文件夹里的某几个子文件夹行吗？</span></summary>
-              <p>都可以。开启回收站后，被改坏或误删的旧文件都会自动存进 <code>history/</code>，在顶栏「云盘 → 回收站」按时间找到它，勾上点「还原已选到网盘」就能一键放回原位（如果原位置已有新版本，新版本也会先存进回收站，绝不覆盖丢失）。只同步部分子目录时，编辑文件夹把同步范围切到「仅同步指定子目录」打钩即可。</p>
+              <p>都可以。开启回收站后，被改坏或误删的旧文件都会自动存进 <code>history/</code>，在顶栏「云盘 → 回收站」按时间找到它，勾上点「还原已选到网盘」就能一键放回原位（如果原位置已有新版本，新版本也会先存进回收站，绝不覆盖丢失）。只同步部分子目录时，编辑文件夹把同步范围切到「仅同步白名单」或「排除黑名单」，直接在目录树里勾选即可。</p>
             </details>
             <details class="faq-item">
               <summary><span class="faq-q">换了新电脑或重装系统，配置和加密文件怎么搬过去？</span></summary>
@@ -741,7 +744,7 @@ git clone https://github.com/HelloWorldGitHub114/RcloneFlash.git
 cd RcloneFlash
 cargo test -- --nocapture
 
-<span class="c-muted"># 构建静态单文件 Release（Windows 产物约 4.61 MB）</span>
+<span class="c-muted"># 构建静态单文件 Release（Windows 产物约 4.93 MB）</span>
 cargo build --release</code></pre>
           </div>
         </div>
@@ -755,26 +758,26 @@ cargo build --release</code></pre>
         <h2>重要文件自动备好，<br />私密资料加密锁牢。</h2>
         <p>免费开源 · 绿色免安装 · 连接你自己的网盘与硬盘，自动备份与加密云盘自由组合</p>
         <div class="cta-row">
-          <a id="dl-portable-bottom" class="btn-shimmer" href="https://github.com/HelloWorldGitHub114/RcloneFlash/releases/download/v2.3.0/RcloneFlash-v2.3.0-win64-portable.zip">
+          <a id="dl-portable-bottom" class="btn-shimmer" href="https://github.com/HelloWorldGitHub114/RcloneFlash/releases/download/v2.4.0/RcloneFlash-v2.4.0-win64-portable.zip">
             <span class="btn-shimmer-inner">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
                 <polyline points="7 10 12 15 17 10"></polyline>
                 <line x1="12" y1="15" x2="12" y2="3"></line>
               </svg>
-              <span>下载开箱即用版</span>
-              <span id="dl-portable-bottom-meta" class="cta-badge">新手直接点这个 · 30.2 MB</span>
+              <span>下载完整版</span>
+              <span id="dl-portable-bottom-meta" class="cta-badge">含 rclone · 推荐 · 30.4 MB</span>
             </span>
           </a>
-          <a id="dl-pure-bottom" class="btn-glass" href="https://github.com/HelloWorldGitHub114/RcloneFlash/releases/download/v2.3.0/RcloneFlash-v2.3.0-win64-pure.zip">
+          <a id="dl-pure-bottom" class="btn-glass" href="https://github.com/HelloWorldGitHub114/RcloneFlash/releases/download/v2.4.0/RcloneFlash-v2.4.0-win64-pure.zip">
             <span>极简单文件版</span>
-            <span id="dl-pure-bottom-meta" class="cta-badge muted">已有 rclone 可选 · 2.0 MB</span>
+            <span id="dl-pure-bottom-meta" class="cta-badge muted">已有 rclone 可选 · 2.1 MB</span>
           </a>
         </div>
         <div class="hero-footnote">
           <a href="https://github.com/HelloWorldGitHub114/RcloneFlash" target="_blank" rel="noopener noreferrer">前往 GitHub 仓库</a>
           <span class="sep">/</span>
-          <a id="release-link-bottom" href="https://github.com/HelloWorldGitHub114/RcloneFlash/releases/tag/v2.3.0" target="_blank" rel="noopener noreferrer">查看版本记录与校验码</a>
+          <a id="release-link-bottom" href="https://github.com/HelloWorldGitHub114/RcloneFlash/releases/tag/v2.4.0" target="_blank" rel="noopener noreferrer">查看版本记录与校验码</a>
         </div>
       </div>
     </section>
@@ -789,7 +792,7 @@ cargo build --release</code></pre>
         <a href="https://github.com/HelloWorldGitHub114/RcloneFlash/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">Apache-2.0</a>
       </div>
       <div class="f-meta">
-        <span>底层开源驱动：<a href="https://rclone.org/" target="_blank" rel="noopener noreferrer">rclone</a> (MIT) &amp; <a href="https://v2.tauri.app/" target="_blank" rel="noopener noreferrer">Tauri v2</a> · 免费开源单机工具</span>
+        <span>底层开源驱动：<a href="https://rclone.org/" target="_blank" rel="noopener noreferrer">rclone</a> (MIT) &amp; <a href="https://v2.tauri.app/" target="_blank" rel="noopener noreferrer">Tauri v2</a> · Apache-2.0 开源工具</span>
       </div>
     </div>
   </footer>

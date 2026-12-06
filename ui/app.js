@@ -469,13 +469,86 @@
     return windows ? key.toLowerCase() : key;
   }
 
+  function folderDirection(folder) {
+    if (folder?.sync_direction === "download") return "download";
+    if (folder?.sync_direction === "bisync") return "bisync";
+    return "upload";
+  }
+
+  function folderIsDownload(folder) {
+    return folderDirection(folder) === "download";
+  }
+
+  function folderIsBisync(folder) {
+    return folderDirection(folder) === "bisync";
+  }
+
+  function normalizeClientFilterRule(raw) {
+    let s = String(raw ?? "").trim().replace(/\\/g, "/");
+    if (!s) return "";
+    const isDir = s.endsWith("/");
+    s = s.replace(/^\/+/, "").replace(/\/+$/, "");
+    if (!s) return "";
+    const parts = s.split("/").filter(Boolean);
+    if (!parts.length) return "";
+    for (const part of parts) {
+      if (part === "." || part === ".." || /[\u0000-\u001f\u007f]/.test(part)) {
+        return "";
+      }
+    }
+    return isDir ? `${parts.join("/")}/` : parts.join("/");
+  }
+
+  function ruleCompareKey(rule) {
+    return /Windows/i.test(navigator.userAgent) ? rule.toLowerCase() : rule;
+  }
+
+  function folderEffectiveFilter(folder) {
+    const rawMode = folder?.filter_mode || "all";
+    const rawRules = Array.isArray(folder?.filter_rules)
+      ? folder.filter_rules.map(normalizeClientFilterRule).filter(Boolean)
+      : [];
+    if (rawMode === "include" || rawMode === "exclude") {
+      return rawRules.length ? { mode: rawMode, rules: rawRules } : { mode: "all", rules: [] };
+    }
+    const legacy = Array.isArray(folder?.include_subdirs)
+      ? folder.include_subdirs.map((n) => normalizeClientFilterRule(`${n}/`)).filter(Boolean)
+      : [];
+    if (legacy.length) {
+      return { mode: "include", rules: legacy };
+    }
+    return { mode: "all", rules: [] };
+  }
+
+  function folderFilterTagHtml(folder) {
+    const eff = folderEffectiveFilter(folder);
+    if (eff.mode === "all" || !eff.rules.length) return "";
+    const isInclude = eff.mode === "include";
+    const prefix = isInclude ? "白名单" : "黑名单";
+    const cls = isInclude ? "tag-accent" : "tag-warn";
+    const summary = eff.rules.length <= 2
+      ? `${prefix}: ${eff.rules.join("、")}`
+      : `${prefix} ${eff.rules.length} 项`;
+    return `<span class="tag ${cls}" title="${prefix}规则：${esc(eff.rules.join("、"))}">${esc(summary)}</span>`;
+  }
+
   function folderMatches(folder, target) {
-    if (!target?.enabled || (folder.target_ids.length && !folder.target_ids.includes(target.id))) return false;
+    if (!target?.enabled) return false;
     const protocol = target.protocol.trim();
-    if (protocol === "webdav") return !!target.options.url?.trim();
-    if (protocol === "sftp" || protocol === "ftp") return !!target.options.host?.trim();
-    if (protocol === "local" || protocol === "s3") return !!target.remote_dir.trim();
-    return !!protocol && (!!target.remote_dir.trim() || Object.keys(target.options).length > 0);
+    let targetValid = false;
+    if (protocol === "webdav") targetValid = !!target.options.url?.trim();
+    else if (protocol === "sftp" || protocol === "ftp") targetValid = !!target.options.host?.trim();
+    else if (protocol === "local" || protocol === "s3") targetValid = !!target.remote_dir.trim();
+    else targetValid = !!protocol && (!!target.remote_dir.trim() || Object.keys(target.options).length > 0);
+    if (!targetValid) return false;
+    const dir = folderDirection(folder);
+    if (dir === "download") {
+      return !!folder.pull_source_target_id && folder.pull_source_target_id === target.id;
+    }
+    if (dir === "bisync") {
+      return folder.bisync_target_id === target.id || (folder.target_ids || []).includes(target.id);
+    }
+    return !folder.target_ids.length || folder.target_ids.includes(target.id);
   }
 
   function renderFolders() {
@@ -483,30 +556,48 @@
     if (!cfg) return;
     $("folders-count").textContent = cfg.folders.length;
     $("folders-container").innerHTML = cfg.folders.map((folder) => {
-      const scope = folder.target_ids.length
-        ? cfg.targets.filter((target) => folder.target_ids.includes(target.id)).map((target) => target.name).join("、")
-        : "全部已启用目标";
-      const subdirs = Array.isArray(folder.include_subdirs) ? folder.include_subdirs : [];
-      const subdirTag = subdirs.length
-        ? `<span class="tag tag-accent" title="仅同步子目录：${esc(subdirs.join("、"))}">${esc(
-            subdirs.length <= 2 ? `仅同步: ${subdirs.join("、")}` : `仅同步 ${subdirs.length} 个子目录`
-          )}</span>`
-        : "";
+      const dir = folderDirection(folder);
+      const isPull = dir === "download";
+      const isBi = dir === "bisync";
+      let directionTag = "";
+      if (isPull) {
+        directionTag = `<span class="tag tag-pull" title="${folder.pull_delete_local ? "严格镜像：会删除本地独有文件" : "安全拉取：仅下载新增和更新，不删本地独有文件"}">云端 → 本地${folder.pull_delete_local ? " · 镜像" : ""}</span>`;
+      } else if (isBi) {
+        directionTag = `<span class="tag tag-accent" title="双向同步：按较新改动自动合并">本地 ⇄ 云端</span>`;
+      }
+      let scope = "";
+      if (isPull) {
+        const srcTarget = cfg.targets.find((target) => target.id === folder.pull_source_target_id);
+        scope = srcTarget ? `来源: ${srcTarget.name}${srcTarget.enabled ? "" : "（已停用）"}` : "未指定来源目标";
+      } else if (isBi) {
+        const priTarget = cfg.targets.find((target) => target.id === folder.bisync_target_id);
+        const auxNames = cfg.targets
+          .filter((target) => target.id !== folder.bisync_target_id && (folder.target_ids || []).includes(target.id))
+          .map((target) => target.name);
+        const priLabel = priTarget ? `主盘: ${priTarget.name}${priTarget.enabled ? "" : "（已停用）"}` : "未指定双向主盘";
+        scope = auxNames.length ? `${priLabel} · 冷备: ${auxNames.join("、")}` : priLabel;
+      } else {
+        scope = folder.target_ids.length
+          ? cfg.targets.filter((target) => folder.target_ids.includes(target.id)).map((target) => target.name).join("、")
+          : "全部已启用目标";
+      }
+      const filterTag = folderFilterTagHtml(folder);
       const routed = folder.enabled && isAbsoluteFolder(folder.local_dir) && !!cleanSubdir(folder.remote_subdir) && cfg.targets.some((target) => folderMatches(folder, target));
       return `<div class="mini-row folder-row" data-folder-id="${esc(folder.id)}">
         <input type="checkbox" data-action="toggle" aria-label="启用 ${esc(folder.name)}" ${folder.enabled ? "checked" : ""} />
         <div class="folder-info">
           <div class="folder-heading">
             <strong>${esc(folder.name)}</strong>
+            ${directionTag}
             <span class="tag">云端: /${esc(folder.remote_subdir)}</span>
-            ${subdirTag}
+            ${filterTag}
             <span class="tag">${esc(scope || "未匹配目标")}</span>
           </div>
           <div class="folder-path" title="${esc(folder.local_dir)}">${esc(folder.local_dir)}</div>
         </div>
         <div class="folder-actions">
           <button class="btn btn-secondary btn-xs" data-action="open" type="button">打开</button>
-          <button class="btn btn-secondary btn-xs" data-action="sync" data-routed="${routed}" type="button" ${!routed || state.isSyncing || !state.isReady ? "disabled" : ""}>同步</button>
+          <button class="btn btn-secondary btn-xs" data-action="sync" data-routed="${routed}" type="button" ${!routed || state.isSyncing || !state.isReady ? "disabled" : ""}>${isPull ? "拉取" : "同步"}</button>
           <button class="btn btn-secondary btn-xs" data-action="edit" type="button">编辑</button>
           <button class="btn btn-ghost btn-xs" data-action="delete" type="button">删除</button>
         </div>
@@ -514,121 +605,305 @@
     }).join("") || '<button class="btn btn-ghost btn-sm folder-empty" data-action="add" type="button">+ 添加第一个同步文件夹</button>';
   }
 
+  const BROWSER_DIR_ICON = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6.5A2.5 2.5 0 0 1 5.5 4h4l2 2.5h7A2.5 2.5 0 0 1 21 9v9.5a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 18.5v-12z"/></svg>';
+  const BROWSER_FILE_ICON = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>';
+
+  function folderEditorDirection() {
+    if ($("fld-dir-download")?.checked) return "download";
+    if ($("fld-dir-bisync")?.checked) return "bisync";
+    return "upload";
+  }
+
+  function folderEditorBisyncAuxIds() {
+    const primaryId = $("fld-bisync-target")?.value || "";
+    return Array.from($("fld-bisync-aux-list")?.querySelectorAll("input:checked") || [], (input) => input.value)
+      .filter((id) => id && id !== primaryId);
+  }
+
+  function renderFolderBisyncAuxList(selectedIds = null) {
+    const listEl = $("fld-bisync-aux-list");
+    const countEl = $("fld-bisync-aux-count");
+    if (!listEl) return;
+    const primaryId = $("fld-bisync-target")?.value || "";
+    const keepSet = new Set(selectedIds !== null ? selectedIds : folderEditorBisyncAuxIds());
+    keepSet.delete(primaryId);
+    const others = (state.config?.targets || []).filter((t) => t.id !== primaryId);
+    if (others.length === 0) {
+      listEl.innerHTML = '<div class="muted text-xs">当前没有其他可作为冷备的存储目标</div>';
+    } else {
+      listEl.innerHTML = others
+        .map((t) => `<label class="switch-inline"><input type="checkbox" value="${esc(t.id)}" ${keepSet.has(t.id) ? "checked" : ""} /> ${esc(t.name)}${t.enabled ? "" : "（已停用）"}</label>`)
+        .join("");
+    }
+    const checkedCount = others.filter((t) => keepSet.has(t.id)).length;
+    if (countEl) {
+      countEl.textContent = checkedCount > 0 ? `已选 ${checkedCount} 个冷备目标` : "未勾选";
+    }
+  }
+
+  function folderEditorFilterMode() {
+    if ($("fld-scope-include")?.checked) return "include";
+    if ($("fld-scope-exclude")?.checked) return "exclude";
+    return "all";
+  }
+
   function folderEditorTargetIds() {
     return $("fld-target-all").checked ? [] : Array.from($("fld-target-list").querySelectorAll("input:checked"), (input) => input.value);
   }
 
-  function folderEditorIncludeSubdirs() {
+  function folderEditorRulesSorted() {
     const editor = state.folderEditor;
-    if (!editor || !$("fld-scope-subdirs").checked) return [];
-    return Array.from(editor.selectedSubdirs).sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+    if (!editor || folderEditorFilterMode() === "all") return [];
+    return Array.from(editor.rules).sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()) || a.localeCompare(b));
   }
 
-  function renderFolderSubdirs() {
+  function findCoveringParentRule(relPath, rulesSet) {
+    const parts = relPath.split("/").filter(Boolean);
+    if (parts.length <= 1) return null;
+    const keyMap = new Map();
+    for (const r of rulesSet) {
+      if (r.endsWith("/")) keyMap.set(ruleCompareKey(r), r);
+    }
+    let acc = "";
+    for (let i = 0; i < parts.length - 1; i++) {
+      acc += `${parts[i]}/`;
+      const hit = keyMap.get(ruleCompareKey(acc));
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  function hasExactRule(rule, rulesSet) {
+    const k = ruleCompareKey(rule);
+    for (const r of rulesSet) {
+      if (ruleCompareKey(r) === k) return r;
+    }
+    return null;
+  }
+
+  function countChildRulesUnder(dirRule, rulesSet) {
+    const prefix = ruleCompareKey(dirRule);
+    let count = 0;
+    for (const r of rulesSet) {
+      const k = ruleCompareKey(r);
+      if (k !== prefix && k.startsWith(prefix)) count++;
+    }
+    return count;
+  }
+
+  function addFolderFilterRule(rawRule) {
     const editor = state.folderEditor;
-    const box = $("fld-subdir-box");
-    const listEl = $("fld-subdir-list");
-    const hintEl = $("fld-subdir-hint");
-    if (!editor || !box || !listEl || !hintEl) return;
-    const partial = $("fld-scope-subdirs").checked;
-    box.classList.toggle("hidden", !partial);
-    if (!partial) return;
+    if (!editor) return false;
+    const norm = normalizeClientFilterRule(rawRule);
+    if (!norm) return false;
+    // 如果已被父目录规则覆盖，无需重复加入子规则
+    const parent = findCoveringParentRule(norm.replace(/\/$/, ""), editor.rules);
+    if (parent) return true;
+    const existing = hasExactRule(norm, editor.rules);
+    if (existing) editor.rules.delete(existing);
+    if (norm.endsWith("/")) {
+      // 勾选目录时自动折叠其下已选子项，保持规则集合精简无冲突
+      const prefix = ruleCompareKey(norm);
+      for (const r of Array.from(editor.rules)) {
+        if (ruleCompareKey(r).startsWith(prefix)) editor.rules.delete(r);
+      }
+    }
+    editor.rules.add(norm);
+    return true;
+  }
 
-    if (editor.subdirLoading) {
-      hintEl.textContent = "正在读取一级子目录...";
+  function removeFolderFilterRule(rule) {
+    const editor = state.folderEditor;
+    if (!editor) return;
+    const existing = hasExactRule(rule, editor.rules);
+    if (existing) editor.rules.delete(existing);
+  }
+
+  function syncFolderDirectionUI() {
+    const dir = folderEditorDirection();
+    $("fld-bisync-box")?.classList.toggle("hidden", dir !== "bisync");
+    $("fld-pull-box")?.classList.toggle("hidden", dir !== "download");
+    $("fld-upload-targets-box")?.classList.toggle("hidden", dir !== "upload");
+    updateFolderPreview();
+  }
+
+  function renderFolderBrowser() {
+    const editor = state.folderEditor;
+    const box = $("fld-browser-box");
+    const crumbEl = $("fld-browser-crumb");
+    const upBtn = $("btn-fld-browser-up");
+    const clearBtn = $("btn-fld-clear-rules");
+    const hintEl = $("fld-browser-hint");
+    const chipsEl = $("fld-selected-rules");
+    const listEl = $("fld-browser-list");
+    if (!editor || !box || !crumbEl || !hintEl || !chipsEl || !listEl) return;
+
+    const mode = folderEditorFilterMode();
+    box.classList.toggle("hidden", mode === "all");
+    if (mode === "all") return;
+
+    const isExclude = mode === "exclude";
+    const rules = folderEditorRulesSorted();
+    clearBtn?.classList.toggle("hidden", rules.length === 0);
+
+    // 面包屑导航
+    const segs = editor.currentRelDir ? editor.currentRelDir.split("/").filter(Boolean) : [];
+    upBtn?.classList.toggle("hidden", segs.length === 0);
+    const crumbs = [`<button type="button" class="files-crumb-btn ${segs.length === 0 ? "current" : ""}" data-rel="">根目录</button>`];
+    let acc = "";
+    segs.forEach((seg, idx) => {
+      acc = acc ? `${acc}/${seg}` : seg;
+      const isLast = idx === segs.length - 1;
+      crumbs.push('<span class="files-crumb-sep">/</span>');
+      crumbs.push(`<button type="button" class="files-crumb-btn ${isLast ? "current" : ""}" data-rel="${esc(acc)}">${esc(seg)}</button>`);
+    });
+    crumbEl.innerHTML = crumbs.join("");
+
+    // 已选规则胶囊条
+    if (rules.length > 0) {
+      chipsEl.classList.remove("hidden");
+      chipsEl.innerHTML = rules.map((r) => `
+        <span class="rule-chip ${isExclude ? "exclude" : ""}" title="${esc(r)}">
+          <span>${esc(r)}</span>
+          <button type="button" class="rule-chip-del" data-rule="${esc(r)}" aria-label="移除 ${esc(r)}">×</button>
+        </span>
+      `).join("");
+    } else {
+      chipsEl.classList.add("hidden");
+      chipsEl.innerHTML = "";
+    }
+
+    if (editor.browserLoading) {
+      hintEl.textContent = "正在读取本地目录...";
+      listEl.innerHTML = '<div class="muted text-xs" style="padding:12px">加载中...</div>';
+      return;
+    }
+    if (editor.browserLoadErr) {
+      hintEl.textContent = editor.browserLoadErr + "（也可直接在下方手动添加相对路径规则）";
       listEl.innerHTML = "";
       return;
     }
-    if (editor.subdirLoadErr) {
-      hintEl.textContent = editor.subdirLoadErr;
-      listEl.innerHTML = "";
+
+    hintEl.textContent = isExclude
+      ? `黑名单模式：已排除 ${rules.length} 项；点击文件夹名称可进入下一级勾选深层目录或单个文件`
+      : `白名单模式：已选 ${rules.length} 项（仅同步已勾项）；点击文件夹名称可进入下一级精细挑选`;
+
+    if (editor.entries.length === 0) {
+      listEl.innerHTML = '<div class="muted text-xs" style="padding:12px">当前目录为空；可点击上方「上一级」或直接在下方手动输入规则</div>';
       return;
     }
 
-    const scannedSet = new Set(editor.scannedSubdirs);
-    const missingChecked = Array.from(editor.selectedSubdirs).filter((name) => !scannedSet.has(name));
-    const allNames = [...editor.scannedSubdirs, ...missingChecked];
-    const selectedCount = editor.selectedSubdirs.size;
-
-    if (allNames.length === 0) {
-      hintEl.textContent = "当前目录下没有子文件夹；请先创建子目录后点刷新，或切回「整个文件夹」";
-      listEl.innerHTML = "";
-      return;
-    }
-
-    hintEl.textContent = `已选 ${selectedCount} / ${allNames.length} 个子目录；未勾选的子目录和根目录散落文件将跳过`;
-    listEl.innerHTML = allNames.map((name) => {
-      const checked = editor.selectedSubdirs.has(name);
-      const missingTag = scannedSet.has(name) ? "" : "（当前不存在）";
-      return `<label class="switch-inline folder-subdir-item" title="${esc(name + missingTag)}">
-        <input type="checkbox" class="fld-subdir-chk" value="${esc(name)}" ${checked ? "checked" : ""} />
-        <span class="folder-subdir-name">${esc(name)}${missingTag}</span>
-      </label>`;
+    listEl.innerHTML = editor.entries.map((entry) => {
+      const rule = entry.is_dir ? `${entry.rel_path}/` : entry.rel_path;
+      const parentRule = findCoveringParentRule(entry.rel_path, editor.rules);
+      const exactHit = !!hasExactRule(rule, editor.rules);
+      const checked = exactHit || !!parentRule;
+      const childCount = entry.is_dir && !checked ? countChildRulesUnder(rule, editor.rules) : 0;
+      const statusBadge = parentRule
+        ? `<span class="tag" title="已被父目录规则 ${esc(parentRule)} 覆盖">随父目录生效</span>`
+        : childCount > 0
+          ? `<span class="tag ${isExclude ? "tag-warn" : "tag-accent"}">内含 ${childCount} 项</span>`
+          : "";
+      const nameHtml = entry.is_dir
+        ? `<button type="button" class="file-name-btn fld-browser-open" data-rel="${esc(entry.rel_path)}">${esc(entry.name)}/</button>`
+        : `<span class="folder-browser-name" title="${esc(entry.rel_path)}">${esc(entry.name)}</span>`;
+      const rightMeta = entry.is_dir
+        ? `${statusBadge}<button type="button" class="btn btn-ghost btn-xs fld-browser-open" data-rel="${esc(entry.rel_path)}">进入 →</button>`
+        : `${statusBadge}<span class="file-meta">${esc(formatBytes(entry.size))}</span>`;
+      return `<div class="folder-browser-row">
+        <div class="folder-browser-left">
+          <input type="checkbox" class="fld-browser-chk" data-rule="${esc(rule)}" ${checked ? "checked" : ""} ${parentRule ? "disabled" : ""} />
+          <span class="file-icon ${entry.is_dir ? "dir" : ""}">${entry.is_dir ? BROWSER_DIR_ICON : BROWSER_FILE_ICON}</span>
+          ${nameHtml}
+        </div>
+        <div class="folder-browser-meta">${rightMeta}</div>
+      </div>`;
     }).join("");
   }
 
-  async function loadFolderSubdirs(force = false) {
+  async function loadFolderDirEntries(relDir = null, force = false) {
     const editor = state.folderEditor;
-    if (!editor || !$("fld-scope-subdirs").checked) return;
+    if (!editor || folderEditorFilterMode() === "all") return;
+    if (relDir !== null) editor.currentRelDir = relDir;
     const localDir = $("fld-local-dir").value.trim();
     if (!isAbsoluteFolder(localDir)) {
-      editor.scannedSubdirs = [];
-      editor.loadedLocalDir = "";
-      editor.subdirLoading = false;
-      editor.subdirLoadErr = "请先在上方选择或输入本地文件夹路径";
-      renderFolderSubdirs();
+      editor.entries = [];
+      editor.loadedKey = "";
+      editor.browserLoading = false;
+      editor.browserLoadErr = "请先在上方选择或输入本地文件夹绝对路径";
+      renderFolderBrowser();
       return;
     }
-    if (!force && editor.loadedLocalDir === localDir && !editor.subdirLoadErr) {
-      renderFolderSubdirs();
+    const loadKey = `${localDir}\0${editor.currentRelDir}`;
+    if (!force && editor.loadedKey === loadKey && !editor.browserLoadErr) {
+      renderFolderBrowser();
       return;
     }
-    const seq = ++editor.subdirLoadSeq;
-    editor.subdirLoading = true;
-    editor.subdirLoadErr = "";
-    renderFolderSubdirs();
+    const seq = ++editor.browserLoadSeq;
+    editor.browserLoading = true;
+    editor.browserLoadErr = "";
+    renderFolderBrowser();
     try {
-      const names = await invoke("list_local_subdirs", { path: localDir });
-      if (state.folderEditor !== editor || seq !== editor.subdirLoadSeq) return;
-      editor.scannedSubdirs = Array.isArray(names) ? names : [];
-      editor.loadedLocalDir = localDir;
-      editor.subdirLoadErr = "";
+      const entries = await invoke("list_local_dir_entries", {
+        path: localDir,
+        relDir: editor.currentRelDir || null,
+      });
+      if (state.folderEditor !== editor || seq !== editor.browserLoadSeq) return;
+      editor.entries = Array.isArray(entries) ? entries : [];
+      editor.loadedKey = loadKey;
+      editor.browserLoadErr = "";
     } catch (err) {
-      if (state.folderEditor !== editor || seq !== editor.subdirLoadSeq) return;
-      editor.scannedSubdirs = [];
-      editor.loadedLocalDir = "";
-      editor.subdirLoadErr = String(err);
+      if (state.folderEditor !== editor || seq !== editor.browserLoadSeq) return;
+      editor.entries = [];
+      editor.loadedKey = "";
+      editor.browserLoadErr = String(err);
     } finally {
-      if (state.folderEditor === editor && seq === editor.subdirLoadSeq) {
-        editor.subdirLoading = false;
-        renderFolderSubdirs();
+      if (state.folderEditor === editor && seq === editor.browserLoadSeq) {
+        editor.browserLoading = false;
+        renderFolderBrowser();
         updateFolderPreview();
       }
     }
   }
 
   function updateFolderPreview() {
+    const dir = folderEditorDirection();
+    const isPull = dir === "download";
+    const isBi = dir === "bisync";
     const specific = $("fld-target-selected").checked;
-    $("fld-target-list").classList.toggle("hidden", !specific);
+    $("fld-target-list").classList.toggle("hidden", dir !== "upload" || !specific);
+    const pullSourceId = $("fld-pull-source")?.value || "";
+    const bisyncTargetId = $("fld-bisync-target")?.value || "";
     const targetIds = folderEditorTargetIds();
-    const target = state.config.targets.find((item) => specific ? targetIds.includes(item.id) : item.enabled);
+    const auxIds = isBi ? folderEditorBisyncAuxIds() : [];
+    const target = isPull
+      ? state.config.targets.find((item) => item.id === pullSourceId)
+      : isBi
+        ? state.config.targets.find((item) => item.id === bisyncTargetId)
+        : state.config.targets.find((item) => specific ? targetIds.includes(item.id) : item.enabled);
     const localDir = $("fld-local-dir").value.trim();
     const localTail = folderName(localDir);
     const rawSubdir = $("fld-remote-subdir").value.trim();
     const subdir = cleanSubdir(rawSubdir);
-    const base = target ? formatDestination(target).replace(/\/+$/, "") : "<目标远端>";
-    const partialSubdirs = folderEditorIncludeSubdirs();
-    const partialMode = $("fld-scope-subdirs").checked;
-    let srcLabel = localTail ? `本地 .../${localTail}/*` : "本地文件夹/*";
-    let dstLabel = subdir ? `${base}/sync/${subdir}/*` : `${base}/sync/<云端文件夹名>/*`;
-    if (partialMode) {
-      const previewNames = partialSubdirs.length
-        ? partialSubdirs.slice(0, 3).join("、") + (partialSubdirs.length > 3 ? ` 等 ${partialSubdirs.length} 个` : "")
-        : "尚未勾选子目录";
-      srcLabel = `仅同步子目录（${previewNames}）`;
-      dstLabel = subdir ? `${base}/sync/${subdir}/` : `${base}/sync/<云端文件夹名>/`;
+    const base = target ? formatDestination(target).replace(/\/+$/, "") : "<存储目标>";
+    const mode = folderEditorFilterMode();
+    const rules = folderEditorRulesSorted();
+    const filterNote = mode === "include"
+      ? (rules.length ? `（白名单 ${rules.length} 项）` : "（白名单尚未勾选）")
+      : mode === "exclude"
+        ? (rules.length ? `（黑名单排除 ${rules.length} 项）` : "（黑名单尚未勾选）")
+        : "";
+    const localLabel = localTail ? `本地 .../${localTail}/*` : "本地文件夹/*";
+    const remoteLabel = subdir ? `${base}/sync/${subdir}/*` : `${base}/sync/<云端文件夹名>/*`;
+    if (isPull) {
+      const mirrorNote = $("fld-pull-delete-local")?.checked ? " · 严格镜像（删本地多余）" : " · 安全拉取（保留本地独有）";
+      $("fld-remote-preview").textContent = `拉取映射：${remoteLabel} → ${localLabel}${filterNote}${mirrorNote}`;
+    } else if (isBi) {
+      const auxNote = auxIds.length ? ` · 另单向冷备到 ${auxIds.length} 个辅助目标` : "";
+      $("fld-remote-preview").textContent = `双向映射：${localLabel} ⇄ ${remoteLabel}${filterNote}${auxNote}`;
+    } else {
+      $("fld-remote-preview").textContent = `映射：${localLabel} → ${remoteLabel}${filterNote}`;
     }
-    $("fld-remote-preview").textContent = `映射：${srcLabel} → ${dstLabel}`;
 
     const editor = state.folderEditor;
     if (editor) {
@@ -644,19 +919,41 @@
     }
   }
 
+  function folderEditorSnapshot() {
+    return JSON.stringify({
+      local: $("fld-local-dir").value,
+      name: $("fld-name").value,
+      subdir: $("fld-remote-subdir").value,
+      dir: folderEditorDirection(),
+      bisyncTgt: $("fld-bisync-target")?.value || "",
+      bisyncAux: folderEditorBisyncAuxIds().sort(),
+      pullSrc: $("fld-pull-source")?.value || "",
+      pullDel: !!$("fld-pull-delete-local")?.checked,
+      mode: folderEditorFilterMode(),
+      rules: folderEditorRulesSorted(),
+      targetSel: $("fld-target-selected").checked,
+      targetIds: folderEditorTargetIds().sort(),
+    });
+  }
+
   function openFolderEditor(folder) {
     const returnView = state.activeView === "settings" ? "settings" : "dashboard";
-    const initialSubdirs = Array.isArray(folder?.include_subdirs) ? folder.include_subdirs : [];
+    const eff = folderEffectiveFilter(folder);
+    const initialMode = eff.mode;
+    const initialRules = eff.rules;
+    const initialDir = folderDirection(folder);
     state.folderEditor = {
       folder,
       returnView,
-      selectedSubdirs: new Set(initialSubdirs),
-      scannedSubdirs: [],
-      subdirLoadSeq: 0,
-      subdirLoadErr: "",
-      subdirLoading: false,
-      loadedLocalDir: "",
-      subdirDebounce: null,
+      rules: new Set(initialRules),
+      currentRelDir: "",
+      entries: [],
+      browserLoading: false,
+      browserLoadErr: "",
+      browserLoadSeq: 0,
+      loadedKey: "",
+      browserDebounce: null,
+      origStateSig: "",
     };
     $("folder-error").textContent = "";
     $("folder-error").classList.add("hidden");
@@ -665,37 +962,62 @@
     $("fld-local-dir").value = folder?.local_dir || "";
     $("fld-name").value = folder?.name || "";
     $("fld-remote-subdir").value = folder?.remote_subdir || "";
-    $("fld-scope-all").checked = initialSubdirs.length === 0;
-    $("fld-scope-subdirs").checked = initialSubdirs.length > 0;
-    const targetIds = folder?.target_ids || [];
-    $("fld-target-all").checked = !targetIds.length;
-    $("fld-target-selected").checked = !!targetIds.length;
+
+    $("fld-dir-upload").checked = initialDir === "upload";
+    $("fld-dir-bisync").checked = initialDir === "bisync";
+    $("fld-dir-download").checked = initialDir === "download";
+
+    const targetSelectHtml = state.config.targets.length > 0
+      ? state.config.targets
+          .map((t) => `<option value="${esc(t.id)}">${esc(t.name)} (${esc(t.protocol)})${t.enabled ? "" : "（已停用）"}</option>`)
+          .join("")
+      : '<option value="">尚未添加存储目标（请先添加目标）</option>';
+    const defaultTargetId = state.config.targets.find((t) => t.enabled)?.id || state.config.targets[0]?.id || "";
+
+    const bisyncSel = $("fld-bisync-target");
+    bisyncSel.innerHTML = targetSelectHtml;
+    const wantedBisyncId = folder?.bisync_target_id || "";
+    bisyncSel.value = state.config.targets.some((t) => t.id === wantedBisyncId) ? wantedBisyncId : defaultTargetId;
+    const initialAux = initialDir === "bisync" ? (folder?.target_ids || []) : [];
+    renderFolderBisyncAuxList(initialAux);
+    const auxDetails = $("fld-bisync-aux-details");
+    if (auxDetails) auxDetails.open = initialAux.length > 0;
+
+    const pullSel = $("fld-pull-source");
+    pullSel.innerHTML = targetSelectHtml;
+    const wantedPullId = folder?.pull_source_target_id || "";
+    pullSel.value = state.config.targets.some((t) => t.id === wantedPullId) ? wantedPullId : defaultTargetId;
+    $("fld-pull-delete-local").checked = !!folder?.pull_delete_local;
+
+    $("fld-scope-all").checked = initialMode === "all";
+    $("fld-scope-include").checked = initialMode === "include";
+    $("fld-scope-exclude").checked = initialMode === "exclude";
+    $("fld-manual-rule-input").value = "";
+
+    const uploadTargetIds = initialDir === "upload" ? (folder?.target_ids || []) : [];
+    $("fld-target-all").checked = !uploadTargetIds.length;
+    $("fld-target-selected").checked = !!uploadTargetIds.length;
     $("fld-target-list").innerHTML = state.config.targets.map((target) =>
-      `<label class="switch-inline"><input type="checkbox" value="${esc(target.id)}" ${targetIds.includes(target.id) ? "checked" : ""} /> ${esc(target.name)}${target.enabled ? "" : "（已停用）"}</label>`
+      `<label class="switch-inline"><input type="checkbox" value="${esc(target.id)}" ${uploadTargetIds.includes(target.id) ? "checked" : ""} /> ${esc(target.name)}${target.enabled ? "" : "（已停用）"}</label>`
     ).join("") || '<div class="muted text-xs">还没有存储目标</div>';
-    renderFolderSubdirs();
+
+    syncFolderDirectionUI();
+    renderFolderBrowser();
     updateFolderPreview();
+    state.folderEditor.origStateSig = folderEditorSnapshot();
     switchView("folder");
-    if (initialSubdirs.length > 0) {
-      void loadFolderSubdirs(true);
+    if (initialMode !== "all") {
+      void loadFolderDirEntries("", true);
     }
   }
 
   async function leaveFolderEditor() {
     const editor = state.folderEditor;
     if (!editor || $("btn-fld-save").disabled) return;
-    const { folder, returnView } = editor;
-    const origSubdirs = (folder?.include_subdirs || []).slice().sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
-    const curSubdirs = folderEditorIncludeSubdirs();
-    const changed = $("fld-local-dir").value !== (folder?.local_dir || "") ||
-      $("fld-name").value !== (folder?.name || "") ||
-      $("fld-remote-subdir").value !== (folder?.remote_subdir || "") ||
-      $("fld-scope-subdirs").checked !== (origSubdirs.length > 0) ||
-      curSubdirs.join("\0") !== origSubdirs.join("\0") ||
-      $("fld-target-selected").checked !== !!folder?.target_ids.length ||
-      folderEditorTargetIds().sort().join("\0") !== (folder?.target_ids || []).slice().sort().join("\0");
+    const { returnView, origStateSig } = editor;
+    const changed = folderEditorSnapshot() !== origStateSig;
     if (changed && !await confirmDialog("放弃尚未保存的文件夹设置吗？", { title: "放弃更改", kind: "warning" })) return;
-    if (editor.subdirDebounce) clearTimeout(editor.subdirDebounce);
+    if (editor.browserDebounce) clearTimeout(editor.browserDebounce);
     state.folderEditor = null;
     switchView(returnView);
   }
@@ -707,8 +1029,15 @@
     const rawSubdir = $("fld-remote-subdir").value.trim();
     const subdir = cleanSubdir(rawSubdir);
     const name = $("fld-name").value.trim() || subdir || folderName(localDir);
-    const targetIds = folderEditorTargetIds();
-    const includeSubdirs = folderEditorIncludeSubdirs();
+    const direction = folderEditorDirection();
+    const isPull = direction === "download";
+    const isBi = direction === "bisync";
+    const bisyncTargetId = isBi ? ($("fld-bisync-target")?.value || "") : "";
+    const pullSourceId = isPull ? ($("fld-pull-source")?.value || "") : "";
+    const pullDeleteLocal = isPull ? !!$("fld-pull-delete-local")?.checked : false;
+    const targetIds = isPull ? [] : isBi ? folderEditorBisyncAuxIds() : folderEditorTargetIds();
+    const filterMode = folderEditorFilterMode();
+    const filterRules = filterMode === "all" ? [] : folderEditorRulesSorted();
     const error = $("folder-error");
     const invalid =
       !isAbsoluteFolder(localDir) ? "请输入本地文件夹的绝对路径。" :
@@ -716,8 +1045,11 @@
       !rawSubdir ? "请填写云端文件夹名映射。" :
       !subdir || rawSubdir !== subdir ? "云端文件夹名只能是单层目录名，不能包含斜杠、连续点或非法字符。" :
       others.some((item) => item.remote_subdir.toLowerCase() === subdir.toLowerCase()) ? `云端文件夹名「${subdir}」已被其他配置使用，请手动修改为好区分的名称。` :
-      $("fld-scope-subdirs").checked && !includeSubdirs.length ? "请至少勾选一个要同步的子目录。" :
-      $("fld-target-selected").checked && !targetIds.length ? "请至少勾选一个存储目标。" : "";
+      isBi && !bisyncTargetId ? "双向同步必须选择一个双向主盘目标。" :
+      isPull && !pullSourceId ? "单向拉取必须选择一个来源存储目标。" :
+      filterMode === "include" && !filterRules.length ? "白名单模式请至少勾选或添加一项要同步的路径。" :
+      filterMode === "exclude" && !filterRules.length ? "黑名单模式请至少勾选或添加一项要排除的路径。" :
+      direction === "upload" && $("fld-target-selected").checked && !targetIds.length ? "请至少勾选一个存储目标。" : "";
     error.textContent = invalid;
     error.classList.toggle("hidden", !invalid);
     if (invalid) return;
@@ -728,6 +1060,11 @@
         const message = "更换云端子目录后，原位置的已有备份不会自动移动。请确认新位置的内容可以按当前同步模式更新。继续吗？";
         if (!await confirmDialog(message, { title: "更改云端备份位置", kind: "warning" })) return;
       }
+      const newlyStrictMirrorPull = isPull && pullDeleteLocal && !(folderIsDownload(folder) && folder?.pull_delete_local);
+      if (newlyStrictMirrorPull) {
+        const msg = "你已开启「严格镜像」单向拉取：每次从云端拉取时，本地目录里比云端多出的文件会被直接删除，且无法从云端回收站恢复。确定开启吗？";
+        if (!await confirmDialog(msg, { title: "确认严格镜像拉取", okText: "确认开启", danger: true })) return;
+      }
       const saved = {
         id: folder?.id || "",
         name,
@@ -735,7 +1072,13 @@
         remote_subdir: subdir,
         enabled: folder?.enabled ?? true,
         target_ids: targetIds,
-        include_subdirs: includeSubdirs,
+        filter_mode: filterMode,
+        filter_rules: filterRules,
+        sync_direction: direction,
+        bisync_target_id: isBi ? bisyncTargetId : null,
+        pull_source_target_id: isPull ? pullSourceId : null,
+        pull_delete_local: pullDeleteLocal,
+        include_subdirs: [],
       };
       const previous = state.config.folders;
       state.config.folders = folder ? previous.map((item) => item.id === folder.id ? saved : item) : [...previous, saved];
@@ -745,7 +1088,7 @@
         error.classList.remove("hidden");
         return;
       }
-      if (state.folderEditor?.subdirDebounce) clearTimeout(state.folderEditor.subdirDebounce);
+      if (state.folderEditor?.browserDebounce) clearTimeout(state.folderEditor.browserDebounce);
       state.folderEditor = null;
       switchView(returnView);
     } finally {
@@ -753,34 +1096,253 @@
     }
   }
 
-  function renderBisyncBar() {
-    const cfg = state.config;
-    const bar = $("bisync-bar");
-    if (!cfg || !cfg.targets || cfg.targets.length === 0) {
-      bar.classList.add("hidden");
-      return;
-    }
-    bar.classList.remove("hidden");
-    $("dash-bisync-toggle").checked = !!cfg.bisync_enabled;
-    $("dash-bisync-auto").checked = !!cfg.bisync_auto;
-    $("dash-bisync-auto").disabled = !cfg.bisync_enabled;
+  // 常见云盘与协议极简官方风格内联 SVG 图标（纯离线矢量，零外链与体积负担）
+  const BRAND_ICONS = {
+    onedrive:
+      `<svg class="proto-icon-svg" viewBox="0 0 24 24" width="__SZ__" height="__SZ__" aria-hidden="true">` +
+      `<path d="M10.1 7.2a5.3 5.3 0 0 1 9.5 2.5A3.9 3.9 0 0 1 19.2 17.5H13.5l-3.4-10.3z" fill="#0364B8"/>` +
+      `<path d="M6.4 10.6a4.5 4.5 0 0 1 7.8-2.2l2.1 9.1H6.2a3.5 3.5 0 0 1 .2-6.9z" fill="#0078D4"/>` +
+      `<path d="M14.3 11.4a3.7 3.7 0 0 1 5.6 1.2 3.3 3.3 0 0 1-.8 4.9H10.7l3.6-6.1z" fill="#28A8EA"/>` +
+      `</svg>`,
+    drive:
+      `<svg class="proto-icon-svg" viewBox="0 0 24 24" width="__SZ__" height="__SZ__" aria-hidden="true">` +
+      `<path d="M8.5 3.8h7l6.1 10.6h-7L8.5 3.8z" fill="#FFBA00"/>` +
+      `<path d="M2.4 14.4L8.5 3.8l3.5 6.1-6.1 10.6-3.5-6.1z" fill="#00AC47"/>` +
+      `<path d="M5.9 20.5l3.5-6.1h12.2l-3.5 6.1H5.9z" fill="#0066DA"/>` +
+      `</svg>`,
+    dropbox:
+      `<svg class="proto-icon-svg" viewBox="0 0 24 24" width="__SZ__" height="__SZ__" aria-hidden="true">` +
+      `<path d="M7.2 3.8L2 7.2l5.2 3.4 4.8-3.4-4.8-3.4zm9.6 0L12 7.2l4.8 3.4L22 7.2l-5.2-3.4zM2 14l5.2 3.4 4.8-3.4-4.8-3.4L2 14zm14.8-3.4L12 14l4.8 3.4L22 14l-5.2-3.4zM7.2 18.6L12 15.2l4.8 3.4-4.8 3.2-4.8-3.2z" fill="#0061FF"/>` +
+      `</svg>`,
+    mega:
+      `<svg class="proto-icon-svg" viewBox="0 0 24 24" width="__SZ__" height="__SZ__" aria-hidden="true">` +
+      `<circle cx="12" cy="12" r="9.5" fill="#D9272E"/>` +
+      `<path d="M7.2 16V8h1.9l2.9 3.9L14.9 8h1.9v8h-1.8v-4.9L12.6 14h-1.2L9 11.1V16H7.2z" fill="#fff"/>` +
+      `</svg>`,
+    box:
+      `<svg class="proto-icon-svg" viewBox="0 0 24 24" width="__SZ__" height="__SZ__" aria-hidden="true">` +
+      `<rect x="2.5" y="4.5" width="19" height="15" rx="4.5" fill="#0061D5"/>` +
+      `<path d="M6.3 8.5v7h1.4v-.8c.4.6 1 .9 1.8.9 1.4 0 2.4-1.1 2.4-2.6s-1-2.6-2.4-2.6c-.8 0-1.4.3-1.8.9V8.5H6.3zm2.9 3.1c.7 0 1.2.6 1.2 1.4s-.5 1.4-1.2 1.4-1.3-.6-1.3-1.4.6-1.4 1.3-1.4zm5.9-1.2c-1.5 0-2.6 1.1-2.6 2.6s1.1 2.6 2.6 2.6 2.6-1.1 2.6-2.6-1.1-2.6-2.6-2.6zm0 1.3c.7 0 1.2.5 1.2 1.3s-.5 1.3-1.2 1.3-1.2-.5-1.2-1.3.5-1.3 1.2-1.3z" fill="#fff"/>` +
+      `</svg>`,
+    pcloud:
+      `<svg class="proto-icon-svg" viewBox="0 0 24 24" width="__SZ__" height="__SZ__" aria-hidden="true">` +
+      `<path d="M7.5 18.5h10a4.2 4.2 0 0 0 .7-8.3A5.8 5.8 0 0 0 6.8 9.2a4.6 4.6 0 0 0 .7 9.3z" fill="#00B8D4"/>` +
+      `<path d="M10.2 16V9.7h2.7c1.4 0 2.3.8 2.3 2s-.9 2-2.3 2h-1.2V16h-1.5zm1.5-3.5h1.1c.6 0 1-.3 1-.8s-.4-.8-1-.8h-1.1v1.6z" fill="#fff"/>` +
+      `</svg>`,
+    protondrive:
+      `<svg class="proto-icon-svg" viewBox="0 0 24 24" width="__SZ__" height="__SZ__" aria-hidden="true">` +
+      `<path d="M3.5 6.8A2.3 2.3 0 0 1 5.8 4.5h3.8l2 2h6.6a2.3 2.3 0 0 1 2.3 2.3v8.4a2.3 2.3 0 0 1-2.3 2.3H5.8a2.3 2.3 0 0 1-2.3-2.3V6.8z" fill="#6D4AFF"/>` +
+      `<path d="M3.5 9.8h10.8l6.2 4.7v2.7a2.3 2.3 0 0 1-2.3 2.3H5.8a2.3 2.3 0 0 1-2.3-2.3V9.8z" fill="#A78BFA" opacity="0.65"/>` +
+      `</svg>`,
+    yandex:
+      `<svg class="proto-icon-svg" viewBox="0 0 24 24" width="__SZ__" height="__SZ__" aria-hidden="true">` +
+      `<ellipse cx="12" cy="14.2" rx="9" ry="4.4" fill="#2D6DF6"/>` +
+      `<path d="M7.2 12.8C7.8 9 9.7 6.8 12 6.8s4.2 2.2 4.8 6c-1.4.8-3.1 1.2-4.8 1.2s-3.4-.4-4.8-1.2z" fill="#FFCC00"/>` +
+      `</svg>`,
+    webdav:
+      `<svg class="proto-icon-svg" viewBox="0 0 24 24" width="__SZ__" height="__SZ__" fill="none" stroke="#0284C7" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">` +
+      `<circle cx="12" cy="12" r="9"/>` +
+      `<path d="M3.6 9h16.8M3.6 15h16.8"/>` +
+      `<path d="M12 3a13 13 0 0 1 0 18M12 3a13 13 0 0 0 0 18"/>` +
+      `</svg>`,
+    s3:
+      `<svg class="proto-icon-svg" viewBox="0 0 24 24" width="__SZ__" height="__SZ__" fill="none" stroke="#EA580C" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">` +
+      `<ellipse cx="12" cy="6" rx="7.5" ry="2.8"/>` +
+      `<path d="M4.5 6v11c0 1.6 3.4 2.8 7.5 2.8s7.5-1.2 7.5-2.8V6"/>` +
+      `<path d="M4.5 11.5c0 1.6 3.4 2.8 7.5 2.8s7.5-1.2 7.5-2.8"/>` +
+      `</svg>`,
+    sftp:
+      `<svg class="proto-icon-svg" viewBox="0 0 24 24" width="__SZ__" height="__SZ__" fill="none" stroke="#0F9F6E" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">` +
+      `<rect x="3" y="4" width="18" height="16" rx="3"/>` +
+      `<polyline points="7.5 10 10.5 12.5 7.5 15"/>` +
+      `<line x1="12.5" y1="15" x2="16.5" y2="15"/>` +
+      `</svg>`,
+    smb:
+      `<svg class="proto-icon-svg" viewBox="0 0 24 24" width="__SZ__" height="__SZ__" fill="none" stroke="#6366F1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">` +
+      `<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/>` +
+      `<path d="M12 16v3M8 19h8"/>` +
+      `</svg>`,
+    ftp:
+      `<svg class="proto-icon-svg" viewBox="0 0 24 24" width="__SZ__" height="__SZ__" fill="none" stroke="#0EA5E9" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">` +
+      `<rect x="3" y="4" width="18" height="7" rx="2"/>` +
+      `<rect x="3" y="13" width="18" height="7" rx="2"/>` +
+      `<circle cx="7" cy="7.5" r="1" fill="#0EA5E9" stroke="none"/>` +
+      `<circle cx="7" cy="16.5" r="1" fill="#0EA5E9" stroke="none"/>` +
+      `</svg>`,
+    local:
+      `<svg class="proto-icon-svg" viewBox="0 0 24 24" width="__SZ__" height="__SZ__" fill="none" stroke="#64748B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">` +
+      `<rect x="3" y="13" width="18" height="7" rx="2"/>` +
+      `<path d="M5.4 13L7.6 5.5A2 2 0 0 1 9.5 4h5a2 2 0 0 1 1.9 1.5L18.6 13"/>` +
+      `<circle cx="7.5" cy="16.5" r="1" fill="#64748B" stroke="none"/>` +
+      `</svg>`,
+    __more__:
+      `<svg class="proto-icon-svg" viewBox="0 0 24 24" width="__SZ__" height="__SZ__" fill="none" stroke="#6366F1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">` +
+      `<path d="M18 10h-1.3A7 7 0 1 0 9 20h9a4.5 4.5 0 0 0 0-9z"/>` +
+      `</svg>`,
+    default:
+      `<svg class="proto-icon-svg" viewBox="0 0 24 24" width="__SZ__" height="__SZ__" fill="none" stroke="#6366F1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">` +
+      `<path d="M18 10h-1.3A7 7 0 1 0 9 20h9a4.5 4.5 0 0 0 0-9z"/>` +
+      `</svg>`,
+  };
 
-    const sel = $("dash-bisync-target");
-    const sig = cfg.targets.map((t) => `${t.id}\0${t.name}\0${t.protocol}`).join("\n");
-    if (sel.dataset.sig !== sig) {
-      sel.innerHTML = cfg.targets
-        .map((t) => `<option value="${esc(t.id)}">${esc(t.name)} (${esc(t.protocol)})</option>`)
-        .join("");
-      sel.dataset.sig = sig;
+  function getProtocolIconSvg(proto, size = 16) {
+    const key = String(proto || "").toLowerCase();
+    const tpl = BRAND_ICONS[key] || BRAND_ICONS.default;
+    return tpl.replace(/__SZ__/g, String(size));
+  }
+
+  const POPULAR_MORE_PROVIDERS = [
+    { id: "onedrive", label: "OneDrive" },
+    { id: "drive", label: "Google Drive" },
+    { id: "dropbox", label: "Dropbox" },
+    { id: "mega", label: "MEGA" },
+    { id: "box", label: "Box" },
+    { id: "pcloud", label: "pCloud" },
+    { id: "protondrive", label: "Proton Drive" },
+    { id: "yandex", label: "Yandex Disk" },
+    { id: "smb", label: "SMB 局域网" },
+    { id: "ftp", label: "FTP" },
+  ];
+
+  const PROTOCOL_PLAIN_HINTS = {
+    webdav: "常见产品：坚果云、123 云盘（VIP）、InfiniCLOUD、Koofr，自建 Nextcloud / Cloudreve / Seafile，家用 NAS（群晖/飞牛/极空间/威联通），以及用 OpenList（原 AList 社区分支）挂载的百度/阿里/夸克网盘。",
+    s3: "常见产品：阿里云 OSS、腾讯云 COS、华为云 OBS、七牛云、Cloudflare R2（含 10 GB 免费额度）、AWS S3、Backblaze B2、MinIO；填接入点 Endpoint 与密钥，把存储桶名填在「远端目录」。",
+    sftp: "常见产品：Linux 云服务器（VPS）或开启了 SSH 的 NAS；填主机地址、端口（默认 22）、用户名和密码或私钥文件。",
+    local: "常见设备：U 盘、移动硬盘、本机其他分区或局域网映射盘符；无需联网，选好目录即可自动备份，同样支持开启端到端加密。",
+    onedrive: "Microsoft OneDrive：点击下方「浏览器授权」登录微软账号即可，免手动填密钥。",
+    drive: "Google Drive：点击下方「浏览器授权」登录 Google 账号即可（需相应网络环境）。",
+    dropbox: "Dropbox：点击下方「浏览器授权」登录账号即可完成连接。",
+    mega: "MEGA 网盘：填写 MEGA 账号邮箱与登录密码即可连接。",
+    box: "Box 网盘：点击下方「浏览器授权」登录账号即可。",
+    pcloud: "pCloud 网盘：点击下方「浏览器授权」登录账号即可。",
+    protondrive: "Proton Drive：填写 Proton 账号邮箱、密码及两步验证码（如已开启）。",
+    yandex: "Yandex Disk：点击下方「浏览器授权」登录账号即可。",
+    iclouddrive: "Apple iCloud Drive：填写 Apple ID 与密码完成验证即可接入。",
+    pikpak: "PikPak 网盘：填写 PikPak 账号与密码即可连接。",
+    koofr: "Koofr 网盘：填写 Koofr 账号与应用密码即可连接。",
+    smb: "局域网共享（SMB/CIFS）：填写局域网主机 IP、用户名与密码，并在「远端目录」填共享名/子目录。",
+    ftp: "传统 FTP / FTPS 空间：填写服务器主机、端口、账号与密码。",
+  };
+
+  const GUIDE_PROTO_CATEGORIES = [
+    {
+      badge: "浏览器登录 · 最省事",
+      title: "1. 日常个人网盘",
+      brands: [
+        { id: "onedrive", name: "OneDrive" },
+        { id: "drive", name: "Google Drive" },
+        { id: "dropbox", name: "Dropbox" },
+        { id: "box", name: "Box" },
+        { id: "pcloud", name: "pCloud" },
+        { id: "mega", name: "MEGA" },
+        { id: "protondrive", name: "Proton Drive" },
+        { id: "yandex", name: "Yandex Disk" },
+      ],
+      desc:
+        "<strong>适合谁：</strong>手里已经有微软、谷歌等常见网盘账号，不想折腾网址和密钥（全部协议里还原生支持 iCloud Drive、PikPak、Koofr 等）。<br />" +
+        "<strong>具体怎么填：</strong>目标名称随便起，远端目录保持默认 <code>RcloneFlash</code>；传输协议点<strong>「全部协议」</strong>，直接点上方对应图标，再点<strong>「浏览器授权」</strong>在弹出的网页登录并同意，网页提示 Success 后回到软件点「测试连接」即可（MEGA / Proton Drive / PikPak 直接填账号密码）。<br />" +
+        "<strong>容易踩的坑：</strong>部分海外网盘在国内需要先确保浏览器能正常打开对应官网；如果授权网页半天没反应，可先点「取消授权」检查网络后重试。",
+    },
+    {
+      badge: "国内直连 · NAS 通用",
+      title: "2. WebDAV 网盘、NAS 与 OpenList",
+      brands: [
+        { id: "webdav", name: "坚果云 / 123 云盘(VIP) / InfiniCLOUD / Koofr" },
+        { id: "webdav", name: "群晖 / 飞牛 / 极空间 / 威联通 NAS / Nextcloud / Cloudreve" },
+        { id: "webdav", name: "OpenList（挂载百度 / 阿里 / 夸克网盘）" },
+      ],
+      desc:
+        "<strong>适合谁：</strong>国内希望稳定直连（如坚果云同步轻量文档、123 云盘 VIP 存大文件、InfiniCLOUD / Koofr 作海外直连备盘），家里有 NAS 或自建私有云，以及想接入<strong>百度网盘 / 阿里云盘 / 夸克网盘</strong>的用户。<br />" +
+        "<strong>具体怎么填：</strong>协议选<strong>「WebDAV」</strong>，填三项：① 服务器地址（如 <code>https://dav.example.com/dav/</code>）；② 账号；③ 密码。如果想接百度/阿里/夸克网盘（这三家未开放标准接口，rclone 无法直连），先参考官方文档 <code>doc.oplist.org</code> 在本机安装纯净社区开源的 <strong>OpenList</strong>（原 AList 开源分支）挂载好网盘，再在软件 WebDAV 页点<strong>「填入本机 OpenList / AList 地址」</strong>即可自动填入 <code>http://127.0.0.1:5244/dav/</code>。<br />" +
+        "<strong>容易踩的坑：</strong>测试连接报 <code>401 / 认证失败</code>，十有八九是填成了网页登录密码——大多数网盘必须去网页的「账户安全 → 第三方应用管理 / WebDAV」里单独生成一个<strong>专用应用密码</strong>填进来。",
+    },
+    {
+      badge: "大容量 · 不限速",
+      title: "3. 云对象存储（S3 协议）",
+      brands: [
+        { id: "s3", name: "阿里云 OSS / 腾讯云 COS / 华为云 OBS / 七牛云 / Cloudflare R2 / AWS S3 / Backblaze B2 / MinIO" },
+      ],
+      desc:
+        "<strong>适合谁：</strong>可以理解为「按实际用量租用的不限速大仓库」（例如 Cloudflare R2 自带每月 10 GB 免费额度，国内 OSS / COS 存几百 GB 每月也只需几元），适合放海量资料或当第二份云端备份。<br />" +
+        "<strong>具体怎么填：</strong>先在云厂商控制台建好一个「存储桶（Bucket）」和一对 API 密钥；软件里协议选<strong>「S3 对象存储」</strong>，最上面的<strong>「远端目录」填你的存储桶名字</strong>（也可写 <code>桶名/RcloneFlash</code>），下面依次填入 <code>Endpoint</code>（接入点域名）、<code>Access Key ID</code> 和 <code>Secret Key</code>。<br />" +
+        "<strong>容易踩的坑：</strong>测试报 <code>NoSuchBucket</code> 或找不到桶，通常是忘了把最上面的「远端目录」改成自己创建的存储桶名。",
+    },
+    {
+      badge: "主机与局域网",
+      title: "4. 自建服务器与局域网共享",
+      brands: [
+        { id: "sftp", name: "SFTP（Linux 服务器 / SSH NAS）" },
+        { id: "smb", name: "SMB（局域网共享文件夹）" },
+        { id: "ftp", name: "FTP / FTPS" },
+      ],
+      desc:
+        "<strong>适合谁：</strong>手里有 Linux 云服务器（VPS），或者家里 / 公司局域网有共享电脑、NAS 共享目录。<br />" +
+        "<strong>具体怎么填：</strong>连 Linux 服务器选<strong>「SFTP」</strong>，填主机 IP、端口（默认 <code>22</code>）、用户名，密码和私钥文件二选一即可；连局域网共享可在「全部协议」里点 <code>SMB 局域网</code>，填局域网 IP 与账号密码，并把共享目录名填进「远端目录」。<br />" +
+        "<strong>小技巧：</strong>局域网共享也可以先在 Windows 资源管理器里「映射网络驱动器」成盘符（如 <code>Z:</code>），再直接按下面的本地/移动盘使用。",
+    },
+    {
+      badge: "免连网 · 插上即用",
+      title: "5. U 盘、移动硬盘与本机分区",
+      brands: [
+        { id: "local", name: "移动硬盘 / U 盘 / 电脑其他分区" },
+      ],
+      desc:
+        "<strong>适合谁：</strong>完全不需要注册网盘，想定期把重要资料自动备份到移动硬盘或第二块硬盘，或者想给移动硬盘里的备份加上密码锁。<br />" +
+        "<strong>具体怎么填：</strong>协议选<strong>「本地 / 移动盘」</strong>，点「浏览文件夹」选好移动硬盘里的目标路径（如 <code>G:\\Backup</code>），点「测试连接」确认可写后保存即可。<br />" +
+        "<strong>容易踩的坑：</strong>开启加密后，直接打开移动硬盘看到一堆乱码目录和文件名是<strong>正常现象</strong>（说明加密已生效），不要手动删除或改名；如果重新插拔移动硬盘后盘符从 <code>G:</code> 变成了 <code>H:</code>，回来编辑该目标重新选一下路径即可。",
+    },
+  ];
+
+  const WEBSITE_GUIDE_URL = "https://helloworldgithub114.github.io/RcloneFlash/guide/";
+  const RCLONE_DOCS_INDEX_URL = "https://rclone.org/docs/";
+
+  function getRcloneProviderDocUrl(protocol) {
+    const slug = String(protocol || "").trim().toLowerCase();
+    if (!slug || !/^[a-z0-9_-]+$/.test(slug)) return "";
+    return `https://rclone.org/${slug}/`;
+  }
+
+  async function openExternalDoc(url) {
+    if (!url) return;
+    try {
+      await invoke("open_external_url", { url });
+    } catch (err) {
+      showToast(String(err));
     }
-    if (cfg.bisync_target_id && cfg.targets.some((t) => t.id === cfg.bisync_target_id)) {
-      sel.value = cfg.bisync_target_id;
-    } else if (cfg.targets[0]) {
-      sel.value = cfg.targets[0].id;
-    }
-    const primary = cfg.targets.find((target) => target.id === cfg.bisync_target_id);
-    $("btn-run-bisync").disabled = !cfg.bisync_enabled || !state.isReady || state.isSyncing ||
-      !cfg.folders.some((folder) => folder.enabled && isAbsoluteFolder(folder.local_dir) && !!cleanSubdir(folder.remote_subdir) && folderMatches(folder, primary));
+  }
+
+  function hydrateProtocolTabIcons() {
+    document.querySelectorAll("#tgt-proto-tabs .proto-tab").forEach((btn) => {
+      if (btn.dataset.iconHydrated) return;
+      const proto = btn.dataset.proto;
+      const label = btn.textContent.trim();
+      btn.innerHTML = `${getProtocolIconSvg(proto, 15)}<span>${esc(label)}</span>`;
+      btn.dataset.iconHydrated = "1";
+    });
+  }
+
+  function renderGuideProtoCatalog() {
+    const box = $("guide-proto-catalog");
+    if (!box) return;
+    box.innerHTML = GUIDE_PROTO_CATEGORIES.map(
+      (cat) => `
+        <div class="guide-proto-card">
+          <div class="guide-proto-head">
+            <div class="guide-proto-title">${esc(cat.title)}</div>
+            <span class="guide-step-badge">${esc(cat.badge)}</span>
+          </div>
+          <div class="guide-brands-row">
+            ${cat.brands
+              .map(
+                (b) =>
+                  `<span class="guide-brand-pill">${getProtocolIconSvg(b.id, 15)}<span>${esc(b.name)}</span></span>`
+              )
+              .join("")}
+          </div>
+          <div class="guide-item-desc">${cat.desc}</div>
+        </div>
+      `
+    ).join("");
   }
 
   function renderTargets() {
@@ -812,9 +1374,12 @@
         return `
           <div class="target-card ${t.enabled ? "" : "disabled"}" data-id="${esc(t.id)}">
             <div class="target-card-top">
-              <div>
-                <div class="target-name">${esc(t.name)}</div>
-                <div class="target-dest">${esc(formatDestination(t))}</div>
+              <div class="target-head-left">
+                <span class="proto-icon-tile" title="${esc(t.protocol)}">${getProtocolIconSvg(t.protocol, 18)}</span>
+                <div style="min-width:0">
+                  <div class="target-name">${esc(t.name)}</div>
+                  <div class="target-dest">${esc(formatDestination(t))}</div>
+                </div>
               </div>
               <input type="checkbox" class="tgt-enable-chk" data-id="${esc(t.id)}" ${t.enabled ? "checked" : ""} title="启用或停用该目标" />
             </div>
@@ -822,7 +1387,7 @@
               <span class="tag">${esc(t.protocol.toUpperCase())}</span>
               <span class="tag">${esc(targetBehaviorLabel(t))}</span>
               ${targetHistoryLimitTag(t) ? `<span class="tag">${esc(targetHistoryLimitTag(t))}</span>` : ""}
-              ${cfg.bisync_enabled && cfg.bisync_target_id === t.id ? '<span class="tag" style="color:var(--accent)">双向主盘</span>' : ""}
+              ${(cfg.folders || []).some((f) => folderIsBisync(f) && f.bisync_target_id === t.id) ? '<span class="tag tag-accent">双向主盘</span>' : ""}
             </div>
             ${testHtml}
             <div class="target-actions">
@@ -893,10 +1458,6 @@
         delete state.targetTestCache[id];
         invalidateFilesCache(id);
         state.config.targets = state.config.targets.filter((x) => x.id !== id);
-        if (state.config.bisync_target_id === id) {
-          state.config.bisync_target_id = null;
-          state.config.bisync_enabled = false;
-        }
         persistConfigImmediate();
         renderAllMain();
       });
@@ -969,7 +1530,6 @@
   function renderAllMain() {
     renderFolders();
     renderStatusAndProgress();
-    renderBisyncBar();
     renderTargets();
     renderHistory();
   }
@@ -1096,7 +1656,6 @@
       $("settings-error-box").classList.add("hidden");
       renderFolders();
       renderStatusAndProgress();
-      renderBisyncBar();
       renderTargets();
       renderHistory();
       renderRcloneProbeStatus();
@@ -1187,6 +1746,8 @@
     $("target-modal-title").textContent = existingTarget ? "编辑存储目标" : "添加存储目标";
     $("target-form-error").classList.add("hidden");
     $("tgt-test-result").classList.add("hidden");
+    $("tgt-proto-cheatsheet")?.classList.add("hidden");
+    $("btn-proto-help")?.setAttribute("aria-expanded", "false");
     $("tgt-name").value = draft.name || "";
     $("tgt-remote-dir").value = draft.remote_dir ?? "";
     $("tgt-provider-search").value = "";
@@ -1387,6 +1948,26 @@
     }
   }
 
+  function applyTargetProtocolChoice(chosen) {
+    const draft = state.editor.draft;
+    if (!draft || !chosen || chosen === draft.protocol) return;
+    const prevProto = draft.protocol;
+    draft.protocol = chosen;
+    draft.options = chosen === "webdav" ? { vendor: "other" } : chosen === "s3" ? { provider: "Other" } : {};
+    if (chosen === "local" && draft.remote_dir === "RcloneFlash") {
+      draft.remote_dir = "";
+      $("tgt-remote-dir").value = "";
+    } else if (prevProto === "local" && chosen !== "local" && !(draft.remote_dir || "").trim()) {
+      draft.remote_dir = "RcloneFlash";
+      $("tgt-remote-dir").value = "RcloneFlash";
+    }
+    state.editor.authSeq++;
+    state.editor.testSeq++;
+    $("tgt-test-result").classList.add("hidden");
+    $("target-form-error").classList.add("hidden");
+    renderTargetEditorBody();
+  }
+
   function renderTargetEditorBody() {
     const draft = state.editor.draft;
     if (!draft) return;
@@ -1398,6 +1979,32 @@
     const moreBox = $("tgt-more-picker");
     if (state.editor.modeTab === "__more__") {
       moreBox.classList.remove("hidden");
+      const popBox = $("tgt-popular-providers");
+      if (popBox) {
+        const availableSet = state.providers.length
+          ? new Set(state.providers.map((p) => p.Name))
+          : null;
+        const chips = POPULAR_MORE_PROVIDERS.filter((item) => !availableSet || availableSet.has(item.id));
+        popBox.innerHTML = chips
+          .map(
+            (item) => `
+              <button type="button" class="popular-provider-btn ${draft.protocol === item.id ? "active" : ""}" data-provider="${esc(item.id)}">
+                ${getProtocolIconSvg(item.id, 15)}
+                <span>${esc(item.label)}</span>
+              </button>
+            `
+          )
+          .join("");
+        popBox.querySelectorAll(".popular-provider-btn").forEach((btn) => {
+          btn.addEventListener("click", (e) => {
+            const chosen = e.currentTarget.dataset.provider;
+            state.editor.providerQuery = "";
+            $("tgt-provider-search").value = "";
+            applyTargetProtocolChoice(chosen);
+          });
+        });
+      }
+
       const q = state.editor.providerQuery.trim().toLowerCase();
       const filtered = state.providers.filter(
         (p) => !q || p.Name.toLowerCase().includes(q) || (p.Description || "").toLowerCase().includes(q)
@@ -1421,6 +2028,27 @@
       }
     } else {
       moreBox.classList.add("hidden");
+    }
+
+    // 协议白话提示条 + WebDAV 本地桥接快捷填入
+    const hintTextEl = $("tgt-proto-hint-text");
+    if (hintTextEl) {
+      const curProto = String(draft.protocol || "").toLowerCase();
+      const customHint = PROTOCOL_PLAIN_HINTS[curProto];
+      if (state.editor.modeTab === "__more__" && ["webdav", "s3", "sftp", "local"].includes(curProto)) {
+        hintTextEl.textContent = "在下方点热门网盘图标或搜索选择协议（OneDrive / Google Drive / Dropbox 等选好后支持浏览器一键授权）。";
+      } else if (customHint) {
+        hintTextEl.textContent = customHint;
+      } else {
+        const matched = state.providers.find((p) => p.Name === draft.protocol);
+        hintTextEl.textContent = matched
+          ? `${matched.Name}：${matched.Description || "按下方表单填写连接参数，支持 OAuth 时可直接点浏览器授权。"}`
+          : "按下方表单填写当前协议的连接参数，填完建议先点「测试连接」验证。";
+      }
+    }
+    const presetBar = $("tgt-webdav-preset-bar");
+    if (presetBar) {
+      presetBar.classList.toggle("hidden", draft.protocol !== "webdav" || state.editor.modeTab === "__more__");
     }
 
     renderTargetOptionsSection();
@@ -2420,13 +3048,29 @@
       fldBox.innerHTML = folders
         .map((f) => {
           const checked = selFld.has(f.id);
-          const hasSpecific = f.target_ids && f.target_ids.length > 0;
+          const dir = folderDirection(f);
+          const isPull = dir === "download";
+          const isBi = dir === "bisync";
+          const hasSpecific = dir === "upload" && f.target_ids && f.target_ids.length > 0;
           const scopeNames = hasSpecific
             ? targets.filter((t) => f.target_ids.includes(t.id)).map((t) => t.name)
             : [];
-          const scopeLabel = hasSpecific ? `指定：${scopeNames.join("、") || "已失效目标"}` : "全部已启用目标";
+          const pullSrcTarget = isPull ? targets.find((t) => t.id === f.pull_source_target_id) : null;
+          const biPrimaryTarget = isBi ? targets.find((t) => t.id === f.bisync_target_id) : null;
+          const biAuxNames = isBi
+            ? targets.filter((t) => t.id !== f.bisync_target_id && (f.target_ids || []).includes(t.id)).map((t) => t.name)
+            : [];
+          const scopeLabel = isPull
+            ? `来源：${pullSrcTarget ? pullSrcTarget.name : "已失效目标"}`
+            : isBi
+              ? `主盘：${biPrimaryTarget ? biPrimaryTarget.name : "已失效目标"}${biAuxNames.length ? ` · 冷备：${biAuxNames.join("、")}` : ""}`
+              : (hasSpecific ? `指定：${scopeNames.join("、") || "已失效目标"}` : "全部已启用目标");
           let warnHtml = "";
-          if (checked && hasSpecific) {
+          if (checked && isPull && f.pull_source_target_id && !selTgt.has(f.pull_source_target_id)) {
+            warnHtml = `<div class="pkg-inline-note warn">该拉取文件夹绑定的来源目标未被勾选导出；导入时若缺少对应目标，该文件夹将无法自动关联来源。</div>`;
+          } else if (checked && isBi && f.bisync_target_id && !selTgt.has(f.bisync_target_id)) {
+            warnHtml = `<div class="pkg-inline-note warn">该双向同步文件夹绑定的主盘未被勾选导出；导入时若缺少该主盘，此文件夹将无法导入。</div>`;
+          } else if (checked && hasSpecific) {
             const keptCount = f.target_ids.filter((id) => selTgt.has(id)).length;
             if (keptCount === 0) {
               warnHtml = `<div class="pkg-inline-note warn">该文件夹指定的存储目标均未被勾选导出；导入时若缺少对应目标，该文件夹将无法导入。</div>`;
@@ -2441,7 +3085,9 @@
                 <label class="pkg-item-head" style="cursor:pointer">
                   <input type="checkbox" class="exp-fld-chk" data-id="${esc(f.id)}" ${checked ? "checked" : ""} />
                   <strong>${esc(f.name)}</strong>
+                  ${isPull ? `<span class="tag tag-pull">云端 → 本地${f.pull_delete_local ? " · 镜像" : ""}</span>` : isBi ? '<span class="tag tag-accent">本地 ⇄ 云端</span>' : ""}
                   <span class="tag">云端: /${esc(f.remote_subdir)}</span>
+                  ${folderFilterTagHtml(f)}
                   <span class="tag">${esc(scopeLabel)}</span>
                   ${f.enabled ? "" : '<span class="tag">已暂停</span>'}
                 </label>
@@ -2974,8 +3620,17 @@
       fldBox.innerHTML = pi.folderRows
         .map((f) => {
           const badge = probeBadgeInfo(f.probe, false);
+          const dir = folderDirection(f);
+          const isPull = dir === "download";
+          const isBi = dir === "bisync";
           let scopeTag = "全部已启用目标";
-          if (f.target_scope_kind === "selected") {
+          if (isPull) {
+            const src = pi.targetRows.find((t) => t.id === f.pull_source_target_id && t.checked);
+            scopeTag = src ? `来源：${src.name}` : "来源目标未勾选";
+          } else if (isBi) {
+            const pri = pi.targetRows.find((t) => t.id === f.bisync_target_id && t.checked);
+            scopeTag = pri ? `双向主盘：${pri.name}` : "双向主盘未勾选";
+          } else if (f.target_scope_kind === "selected") {
             const names = pi.targetRows
               .filter((t) => f.target_ids.includes(t.id) && t.checked)
               .map((t) => t.name);
@@ -2984,8 +3639,8 @@
             scopeTag = "仅同步到本次导入的目标";
           }
           const emptyWarnHtml =
-            f.checked && f.probe?.status === "empty"
-              ? `<div class="pkg-inline-note warn">本地目录为空：镜像同步前请先在顶栏「云盘 → 同步目录」把云端文件下载回本地，避免空目录覆盖云端。</div>`
+            f.checked && !isPull && f.probe?.status === "empty"
+              ? `<div class="pkg-inline-note warn">本地目录为空：同步前请先在顶栏「云盘 → 同步目录」把云端文件下载回本地，避免空目录覆盖云端。</div>`
               : "";
           return `
             <div class="pkg-item-card ${f.checked ? "" : "unchecked"}" data-imp-fld="${esc(f.id)}">
@@ -2993,8 +3648,9 @@
                 <label class="pkg-item-head" style="cursor:pointer">
                   <input type="checkbox" class="imp-fld-chk" data-id="${esc(f.id)}" ${f.checked ? "checked" : ""} />
                   <strong>${esc(f.name)}</strong>
+                  ${isPull ? `<span class="tag tag-pull">云端 → 本地${f.pull_delete_local ? " · 镜像" : ""}</span>` : isBi ? '<span class="tag tag-accent">本地 ⇄ 云端</span>' : ""}
                   <span class="tag">${esc(scopeTag)}</span>
-                  ${(f.include_subdirs || []).length ? `<span class="tag tag-accent">仅 ${f.include_subdirs.length} 个子目录</span>` : ""}
+                  ${folderFilterTagHtml(f)}
                   ${f.enabled ? "" : '<span class="tag">原状态：暂停</span>'}
                 </label>
                 <span class="badge ${badge.cls}">${esc(badge.text)}</span>
@@ -3202,6 +3858,7 @@
 
     document.addEventListener("keydown", (e) => {
       if (activeConfirmResolve) return;
+      if (document.body.classList.contains("guide-standalone")) return;
       if (e.key === "Escape" && (state.activeView === "files" || state.activeView === "guide")) {
         switchView("dashboard");
       }
@@ -3226,6 +3883,42 @@
     $("btn-guide-back").addEventListener("click", () => switchView("dashboard"));
     $("btn-guide-go-settings").addEventListener("click", () => switchView("settings"));
     $("btn-guide-go-target").addEventListener("click", () => openTargetEditor(null));
+    $("btn-guide-popout")?.addEventListener("click", () => {
+      invoke("open_guide_window").catch((err) => showToast(String(err)));
+    });
+    $("btn-guide-web")?.addEventListener("click", () => void openExternalDoc(WEBSITE_GUIDE_URL));
+    $("btn-guide-rclone-docs")?.addEventListener("click", () => void openExternalDoc(RCLONE_DOCS_INDEX_URL));
+    $("guide-pin-top")?.addEventListener("change", async (e) => {
+      const checked = e.currentTarget.checked;
+      try {
+        await invoke("set_guide_always_on_top", { enabled: checked });
+      } catch (err) {
+        e.currentTarget.checked = !checked;
+        showToast(String(err));
+      }
+    });
+    $("btn-proto-help")?.addEventListener("click", () => {
+      const box = $("tgt-proto-cheatsheet");
+      if (!box) return;
+      const nowHidden = box.classList.toggle("hidden");
+      $("btn-proto-help")?.setAttribute("aria-expanded", String(!nowHidden));
+    });
+    $("btn-proto-open-guide")?.addEventListener("click", () => {
+      invoke("open_guide_window").catch((err) => showToast(String(err)));
+    });
+    $("btn-webdav-preset-openlist")?.addEventListener("click", () => {
+      const draft = state.editor.draft;
+      if (!draft || draft.protocol !== "webdav") return;
+      if (!draft.options) draft.options = {};
+      draft.options.url = "http://127.0.0.1:5244/dav/";
+      draft.options.vendor = "other";
+      if (!($("tgt-name").value || "").trim()) {
+        $("tgt-name").value = "本机 OpenList 网盘";
+        draft.name = "本机 OpenList 网盘";
+      }
+      renderTargetOptionsSection();
+      showToast("已填入本机 OpenList / AList 地址，请补填账号、密码并在「远端目录」填挂载路径（如 百度网盘/RcloneFlash）");
+    });
     $("btn-onboarding-guide").addEventListener("click", () => switchView("guide"));
     $("btn-onboarding-setup").addEventListener("click", () => switchView("settings"));
     $("btn-target-back").addEventListener("click", leaveTargetEditor);
@@ -3277,31 +3970,101 @@
     $("fld-local-dir").addEventListener("input", () => {
       updateFolderPreview();
       const editor = state.folderEditor;
-      if (editor && $("fld-scope-subdirs").checked) {
-        if (editor.subdirDebounce) clearTimeout(editor.subdirDebounce);
-        editor.subdirDebounce = setTimeout(() => void loadFolderSubdirs(true), 250);
+      if (editor && folderEditorFilterMode() !== "all") {
+        if (editor.browserDebounce) clearTimeout(editor.browserDebounce);
+        editor.browserDebounce = setTimeout(() => void loadFolderDirEntries("", true), 250);
       }
     });
     $("fld-remote-subdir").addEventListener("input", updateFolderPreview);
-    for (const id of ["fld-scope-all", "fld-scope-subdirs"]) {
-      $(id).addEventListener("change", () => {
-        renderFolderSubdirs();
+    for (const id of ["fld-dir-upload", "fld-dir-bisync", "fld-dir-download"]) {
+      $(id)?.addEventListener("change", syncFolderDirectionUI);
+    }
+    $("fld-bisync-target")?.addEventListener("change", () => {
+      renderFolderBisyncAuxList();
+      updateFolderPreview();
+    });
+    $("fld-bisync-aux-list")?.addEventListener("change", () => {
+      const countEl = $("fld-bisync-aux-count");
+      const n = folderEditorBisyncAuxIds().length;
+      if (countEl) countEl.textContent = n > 0 ? `已选 ${n} 个冷备目标` : "未勾选";
+      updateFolderPreview();
+    });
+    $("fld-pull-source")?.addEventListener("change", updateFolderPreview);
+    $("fld-pull-delete-local")?.addEventListener("change", updateFolderPreview);
+
+    for (const id of ["fld-scope-all", "fld-scope-include", "fld-scope-exclude"]) {
+      $(id)?.addEventListener("change", () => {
+        renderFolderBrowser();
         updateFolderPreview();
-        if ($("fld-scope-subdirs").checked) {
-          void loadFolderSubdirs(false);
+        if (folderEditorFilterMode() !== "all") {
+          void loadFolderDirEntries(state.folderEditor?.currentRelDir || "", false);
         }
       });
     }
-    $("btn-fld-subdir-refresh").addEventListener("click", () => void loadFolderSubdirs(true));
-    $("fld-subdir-list").addEventListener("change", (event) => {
-      const chk = event.target.closest("input.fld-subdir-chk");
+    $("btn-fld-browser-up")?.addEventListener("click", () => {
       const editor = state.folderEditor;
-      if (!chk || !editor) return;
-      if (chk.checked) editor.selectedSubdirs.add(chk.value);
-      else editor.selectedSubdirs.delete(chk.value);
-      renderFolderSubdirs();
+      if (!editor || !editor.currentRelDir) return;
+      const parts = editor.currentRelDir.split("/").filter(Boolean);
+      parts.pop();
+      void loadFolderDirEntries(parts.join("/"), false);
+    });
+    $("fld-browser-crumb")?.addEventListener("click", (event) => {
+      const btn = event.target.closest("button[data-rel]");
+      if (!btn || btn.classList.contains("current")) return;
+      void loadFolderDirEntries(btn.dataset.rel || "", false);
+    });
+    $("btn-fld-browser-refresh")?.addEventListener("click", () => {
+      void loadFolderDirEntries(state.folderEditor?.currentRelDir || "", true);
+    });
+    $("btn-fld-clear-rules")?.addEventListener("click", () => {
+      const editor = state.folderEditor;
+      if (!editor) return;
+      editor.rules.clear();
+      renderFolderBrowser();
       updateFolderPreview();
     });
+    $("fld-selected-rules")?.addEventListener("click", (event) => {
+      const btn = event.target.closest("button.rule-chip-del");
+      if (!btn) return;
+      removeFolderFilterRule(btn.dataset.rule || "");
+      renderFolderBrowser();
+      updateFolderPreview();
+    });
+    $("fld-browser-list")?.addEventListener("change", (event) => {
+      const chk = event.target.closest("input.fld-browser-chk");
+      if (!chk || chk.disabled) return;
+      const rule = chk.dataset.rule || "";
+      if (chk.checked) addFolderFilterRule(rule);
+      else removeFolderFilterRule(rule);
+      renderFolderBrowser();
+      updateFolderPreview();
+    });
+    $("fld-browser-list")?.addEventListener("click", (event) => {
+      const openBtn = event.target.closest(".fld-browser-open");
+      if (!openBtn) return;
+      void loadFolderDirEntries(openBtn.dataset.rel || "", false);
+    });
+    const commitManualRule = () => {
+      const inp = $("fld-manual-rule-input");
+      if (!inp) return;
+      const raw = inp.value.trim();
+      if (!raw) return;
+      if (!addFolderFilterRule(raw)) {
+        showToast("规则格式无效：请输入相对路径，不可包含通配符或 ..");
+        return;
+      }
+      inp.value = "";
+      renderFolderBrowser();
+      updateFolderPreview();
+    };
+    $("btn-fld-manual-rule-add")?.addEventListener("click", commitManualRule);
+    $("fld-manual-rule-input")?.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        commitManualRule();
+      }
+    });
+
     for (const id of ["fld-target-all", "fld-target-selected", "fld-target-list"]) {
       $(id).addEventListener("change", updateFolderPreview);
     }
@@ -3316,8 +4079,8 @@
         if (!subdirInput.value.trim() || subdirInput.value.trim() === cleanSubdir(previous)) subdirInput.value = cleanSubdir(name);
         $("fld-local-dir").value = picked;
         updateFolderPreview();
-        if ($("fld-scope-subdirs").checked) {
-          void loadFolderSubdirs(true);
+        if (folderEditorFilterMode() !== "all") {
+          void loadFolderDirEntries("", true);
         }
       } catch (err) {
         showToast(String(err));
@@ -3326,28 +4089,6 @@
 
     $("btn-skip-debounce").addEventListener("click", () => {
       invoke("skip_debounce").catch(showToast);
-    });
-
-    $("dash-bisync-toggle").addEventListener("change", (e) => {
-      state.config.bisync_enabled = e.currentTarget.checked;
-      if (state.config.bisync_enabled && !state.config.bisync_target_id && state.config.targets[0]) {
-        state.config.bisync_target_id = state.config.targets[0].id;
-      }
-      persistConfigImmediate();
-      renderBisyncBar();
-      renderTargets();
-    });
-    $("dash-bisync-target").addEventListener("change", (e) => {
-      state.config.bisync_target_id = e.currentTarget.value;
-      persistConfigImmediate();
-      renderTargets();
-    });
-    $("dash-bisync-auto").addEventListener("change", (e) => {
-      state.config.bisync_auto = e.currentTarget.checked;
-      persistConfigImmediate();
-    });
-    $("btn-run-bisync").addEventListener("click", () => {
-      invoke("run_bisync_now").catch(showToast);
     });
 
     $("btn-dash-add-target").addEventListener("click", () => openTargetEditor(null));
@@ -3491,6 +4232,29 @@
       }
     });
 
+    $("btn-copy-cli-ai")?.addEventListener("click", async () => {
+      try {
+        const info = await invoke("get_cli_entry_info");
+        await navigator.clipboard.writeText(info.ai_prompt);
+        const btn = $("btn-copy-cli-ai");
+        btn.textContent = "已复制 AI 接入指令";
+        setTimeout(() => (btn.textContent = "复制 AI 接入指令"), 2200);
+      } catch (err) {
+        showToast(`复制失败: ${err}`);
+      }
+    });
+    $("btn-copy-cli-help")?.addEventListener("click", async () => {
+      try {
+        const info = await invoke("get_cli_entry_info");
+        await navigator.clipboard.writeText(info.help_cmd);
+        const btn = $("btn-copy-cli-help");
+        btn.textContent = "已复制 --help";
+        setTimeout(() => (btn.textContent = "复制 --help"), 2200);
+      } catch (err) {
+        showToast(`复制失败: ${err}`);
+      }
+    });
+
     $("set-low-memory").addEventListener("change", (e) => {
       state.config.webview_low_memory = e.currentTarget.checked;
       $("btn-rebuild-win").classList.toggle("hidden", state.config.webview_low_memory === state.initialLowMemory);
@@ -3577,24 +4341,7 @@
       renderTargetEditorBody();
     });
     $("tgt-provider-select").addEventListener("change", (e) => {
-      const chosen = e.currentTarget.value;
-      const draft = state.editor.draft;
-      if (!chosen || chosen === draft.protocol) return;
-      const prevProto = draft.protocol;
-      draft.protocol = chosen;
-      draft.options = chosen === "webdav" ? { vendor: "other" } : chosen === "s3" ? { provider: "Other" } : {};
-      if (chosen === "local" && draft.remote_dir === "RcloneFlash") {
-        draft.remote_dir = "";
-        $("tgt-remote-dir").value = "";
-      } else if (prevProto === "local" && chosen !== "local" && !(draft.remote_dir || "").trim()) {
-        draft.remote_dir = "RcloneFlash";
-        $("tgt-remote-dir").value = "RcloneFlash";
-      }
-      state.editor.authSeq++;
-      state.editor.testSeq++;
-      $("tgt-test-result").classList.add("hidden");
-      $("target-form-error").classList.add("hidden");
-      renderTargetEditorBody();
+      applyTargetProtocolChoice(e.currentTarget.value);
     });
     $("btn-tgt-advanced").addEventListener("click", () => {
       state.editor.showAdvanced = !state.editor.showAdvanced;
@@ -4057,7 +4804,26 @@
   }
 
   async function init() {
+    hydrateProtocolTabIcons();
+    renderGuideProtoCatalog();
     bindStaticEvents();
+
+    const isGuideStandalone = new URLSearchParams(window.location.search).get("mode") === "guide";
+    if (isGuideStandalone) {
+      document.body.classList.add("guide-standalone");
+      $("guide-pin-wrap")?.classList.remove("hidden");
+      switchView("guide");
+      await listen("theme-changed", (ev) => {
+        applyTheme(String(ev.payload || "system"));
+      });
+      try {
+        const data = await invoke("get_initial_state");
+        applyTheme(data?.config?.theme || "system");
+      } catch (_) {
+        applyTheme("system");
+      }
+      return;
+    }
 
     await listen("app-toast", (ev) => {
       showToast(String(ev.payload || ""));
@@ -4065,7 +4831,6 @@
     await listen("sync-started", () => {
       state.isSyncing = true;
       renderStatusAndProgress();
-      renderBisyncBar();
       if (state.activeView === "import") refreshImportValidationOnly();
     });
     await listen("sync-progress", (ev) => {
@@ -4084,7 +4849,6 @@
         state.progress = null;
       }
       renderStatusAndProgress();
-      renderBisyncBar();
       renderHistory();
       if (state.activeView === "import") refreshImportValidationOnly();
       if (p.record) {
@@ -4113,12 +4877,25 @@
       state.isSyncing = false;
       state.progress = null;
       renderStatusAndProgress();
-      renderBisyncBar();
       if (state.activeView === "import") refreshImportValidationOnly();
     });
     await listen("watcher-state", (ev) => {
       state.watcherState = ev.payload;
       renderStatusAndProgress();
+    });
+    await listen("config-updated", (ev) => {
+      const p = ev.payload;
+      if (!p || !p.config) return;
+      state.config = p.config;
+      state.isReady = !!p.is_ready;
+      state.configRev++;
+      invalidateFilesCache();
+      applyTheme(state.config.theme || "system");
+      if (state.activeView !== "folder" && state.activeView !== "target") {
+        renderAllMain();
+      } else {
+        renderStatusAndProgress();
+      }
     });
 
     // 窗口原生拖拽上传（仅在「文件 → 独立仓库」页生效）
