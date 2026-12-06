@@ -418,10 +418,10 @@
 
     // 7.3 绿色免安装目录节点解释
     const CAP_TEXT = {
-      vault: "账号和加密密码都用当前 Windows 账户加密锁在 config.vault（DPAPI）里，本机随便换盘挪动文件夹都能照常打开，别人拷去其他电脑却解不开；换新电脑时可在设置页导出带口令的 .rfcfg 迁移包一键搬家。",
-      bisync: "记录两台电脑上次双向同步的对照状态，精准分辨哪边新增、改了或删了什么，避免误覆盖。",
-      webview: "把软件界面产生的缓存全都锁在程序旁边的目录里，不往系统 C 盘乱写零散文件，删掉目录就干干净净。",
-      cloud: "网盘里分成 sync/（自动同步）、storage/（手动独立加密云盘）和 history/（回收站）三个独立目录，互不干扰。",
+      vault: "账号与加密主密码通过当前 Windows 账户 DPAPI 加密存于 config.vault，本机任意更换目录位置均可直接打开，拷贝到其他电脑则无法解密；换机时可在设置页导出独立口令加密的 .rfcfg 配置包迁移。",
+      bisync: "记录多端双向同步的对账快照，准确分辨两侧的新增、修改与删除，避免误覆盖。",
+      webview: "将软件界面缓存统一收拢在程序同级目录内，不向系统 C 盘写入零散数据，删除目录即可彻底清理。",
+      cloud: "远端分为 sync/（自动同步）、storage/（手动独立加密仓库）与 history/（回收站）三个独立目录，互不干扰。",
     };
     document.querySelectorAll(".cap-node").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -448,13 +448,13 @@
         arrow: "→",
         files: '<div class="file-chip add">+ 新增方案.md</div><div class="file-chip mod">✓ 更新为最新版数据.xlsx</div><div class="file-chip add">✓ 网盘继续保留草稿.txt</div>',
         hist: '<div class="file-chip empty">只传不删 · 永不主动删除</div>',
-        note: "就算电脑上手滑把文件删了，网盘或移动硬盘里也照样留着，非常适合长期冷备份存档。",
+        note: "即使本地误删文件，网盘或移动硬盘中依然完整保留，适合长期冷备份存档。",
       },
       bisync: {
         arrow: "⇄",
         files: '<div class="file-chip add">⇄ 两边新增和修改自动合并</div><div class="file-chip mod">⇄ 同时改了同一份就两份都留</div><div class="file-chip gone">⇄ 哪边删了另一边也跟着删</div>',
         hist: '<div class="file-chip hist">↳ 被替换的旧版也进回收站</div>',
-        note: "家里电脑和公司电脑两边都能改、自动合并同步，不用怕覆盖丢内容，还能顺手把最新结果再备一份到其他网盘。",
+        note: "多台电脑均可直接修改并自动合并同步，同时改动同一文件时自动保留冲突副本，并可附加其他目标做单向冷备。",
       },
       pull: {
         arrow: "←",
