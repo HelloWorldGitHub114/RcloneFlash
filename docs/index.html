@@ -69,7 +69,7 @@
         </h1>
 
         <p class="hero-sub reveal delay-2">
-          仅 <strong>4.9 MB</strong>、绿色免安装的 Windows 桌面工具，连接你已有的坚果云、123 云盘、OneDrive、Google Drive、NAS 或移动硬盘。<strong>单向备份、双向同步、云端拉取与独立加密存储自由组合</strong>——文件保存后自动增量同步，开启加密后云端仅存密文，误删误改可随时从回收站还原。
+          仅 <strong>4.9 MB</strong>、绿色免安装的 Windows 桌面工具，连接你已有的坚果云、123 云盘、OneDrive、Google Drive、NAS 或移动硬盘。<strong>单向备份、双向同步、云端拉取与独立加密存储自由组合</strong>——文件保存后自动增量同步，上传前在本机加密，网盘服务商无法读取，误删误改可随时从回收站还原。
         </p>
 
         <!-- 实时加密互动预览台 -->
@@ -107,7 +107,7 @@
           <div class="cipher-side cipher-right">
             <div class="cipher-label">
               <span class="mini-dot accent"></span>
-              <span>上传后的云端密文（服务端无法读取内容与名称）</span>
+              <span>上传到云端后的结果（网盘服务商无法读取名称与内容）</span>
             </div>
             <div class="cipher-output" id="cipher-output" aria-live="polite">8f2k9q7v1p0m4x6c3n5t8w2j4y9d1h</div>
             <div class="cipher-foot">
@@ -520,7 +520,7 @@
               <button class="layer-item active" type="button" data-layer="1">
                 <span class="layer-idx">01</span>
                 <div>
-                  <strong>云端全程密文存储</strong>
+                  <strong>网盘服务商无法读取文件内容</strong>
                   <p>开启加密后，文件名、目录名与文件内容均在本机经标准 <code>rclone crypt</code> 加密后再上传，网盘服务商无法读取原始内容。</p>
                 </div>
               </button>
@@ -585,7 +585,7 @@
                 <span class="layer-idx warn">03</span>
                 <div>
                   <h3>主密码遗忘后无法找回</h3>
-                  <p>主密码仅保存在你的本机，没有「找回密码」功能。<strong>设置加密密码后请务必妥善保存恢复指南，遗忘后云端密文将无法解密</strong>。</p>
+                  <p>主密码仅保存在你的本机，没有「找回密码」功能。<strong>设置加密密码后请务必妥善保存恢复指南，遗忘后已加密的文件将无法解密</strong>。</p>
                 </div>
               </div>
               <div class="boundary-item">
@@ -622,7 +622,7 @@
             <tbody>
               <tr>
                 <td>端到端隐私加密</td>
-                <td class="col-rf"><span class="chk">✓</span> 文件名与内容均在本机先加密，云端仅存密文</td>
+                <td class="col-rf"><span class="chk">✓</span> 文件名与内容均在本机先加密，网盘服务商无法读取</td>
                 <td>大多明文存云端，服务端直接可见</td>
                 <td>需自行配置复杂加密命令</td>
                 <td>大多仅负责同步，不带加密</td>
@@ -669,7 +669,7 @@
           <div class="step-pill-card spotlight-card">
             <span class="step-n">第 2 步（可选）</span>
             <h3>按需开启端到端加密并保存恢复指南</h3>
-            <p>仅需普通多盘同步可直接跳过；需要云端密文存储时，前往「设置」一键生成加密主密码，并及时点击「复制恢复指南」离线留存。</p>
+            <p>仅需普通多盘同步可直接跳过；需要保护隐私、防止网盘服务商读取文件时，前往「设置」一键生成加密主密码，并及时点击「复制恢复指南」离线留存。</p>
           </div>
           <div class="step-pill-card spotlight-card">
             <span class="step-n">第 3 步</span>
